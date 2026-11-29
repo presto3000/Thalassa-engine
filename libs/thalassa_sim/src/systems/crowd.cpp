@@ -27,16 +27,16 @@ struct Agent {
     bool moving = false;
 };
 
-bool blocked_at(const nav::NavMap* map, Scalar radius, const Vec3& p) {
-    if (map == nullptr) return false;
-    const nav::NavGrid& grid = map->grid(map->class_for_radius(radius));
+bool blocked_at(const nav::NavWorld* nav, Scalar radius, const Vec3& p) {
+    if (nav == nullptr) return false;
+    const nav::NavGrid& grid = nav->grid(nav->map().class_for_radius(radius));
     const auto cell = grid.to_cell(p);
     return !cell || grid.blocked(*cell);
 }
 
 }  // namespace
 
-bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav::NavMap* map, Scalar dt_seconds,
+bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav::NavWorld* nav, Scalar dt_seconds,
                   const CrowdParams& params) {
     // Pass 0: the agents, in pool order.
     std::vector<Agent> agents;
@@ -111,9 +111,9 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
             const Vec3 both{a.position.x + d.x, a.position.y + d.y, a.position.z};
             const Vec3 only_x{a.position.x + d.x, a.position.y, a.position.z};
             const Vec3 only_y{a.position.x, a.position.y + d.y, a.position.z};
-            if (!blocked_at(map, a.radius, both)) target = both;
-            else if (d.x != 0.0 && !blocked_at(map, a.radius, only_x)) target = only_x;
-            else if (d.y != 0.0 && !blocked_at(map, a.radius, only_y)) target = only_y;
+            if (!blocked_at(nav, a.radius, both)) target = both;
+            else if (d.x != 0.0 && !blocked_at(nav, a.radius, only_x)) target = only_x;
+            else if (d.y != 0.0 && !blocked_at(nav, a.radius, only_y)) target = only_y;
             if (target.x != a.position.x || target.y != a.position.y) {
                 world.get<Position>(a.entity).value = target;
                 moved = true;

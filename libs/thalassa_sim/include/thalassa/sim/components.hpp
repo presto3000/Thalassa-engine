@@ -163,6 +163,21 @@ struct Radius {
 };
 static_assert(sizeof(Radius) == 8, "Radius must have no implicit padding");
 
+// A solid thing on the ground that units cannot walk through and that can appear or disappear
+// while the match runs: a building, a tower, a tree (see nav/nav_world.hpp). The footprint is
+// centered on the entity's Position: a circle (half_x = radius) or an axis-aligned box
+// (half_x, half_y). Obstacles never move; to change one, remove it and create another.
+// Destroying the entity (death, RemoveObstacle) opens the space again.
+struct Obstacle {
+    static constexpr std::uint32_t kCircle = 0;
+    static constexpr std::uint32_t kBox = 1;
+    core::Scalar half_x = 0.5;  // circle: radius
+    core::Scalar half_y = 0.5;  // box only
+    std::uint32_t shape = kCircle;
+    std::uint32_t kind = 0;  // free for game code (0 = generic; e.g. 1 = tree, 2 = building)
+};
+static_assert(sizeof(Obstacle) == 8 + 8 + 4 + 4, "Obstacle must have no implicit padding");
+
 // An attack order (Command::AttackTarget): pursue `target` until it is within the unit's attack
 // range, fight it, and pursue again if it moves away. Cleared when the target dies/disappears
 // or the unit gets a MoveTo. chase_system (systems/chase.hpp) turns it into Destinations/Paths.

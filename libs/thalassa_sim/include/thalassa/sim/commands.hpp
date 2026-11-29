@@ -43,6 +43,8 @@ struct Command {
         SpawnUnit,
         MoveTo,
         AttackTarget,  // go after `target` until it is in attack range, then fight it (see systems/chase.hpp)
+        SpawnObstacle,   // a building / tower / tree footprint appears (see components::Obstacle)
+        RemoveObstacle,  // `entity` (an obstacle) is destroyed and its space reopens
     };
 
     Type type = Type::MoveTo;
@@ -90,6 +92,57 @@ struct Command {
     // SpawnUnit only: the unit's ground radius in meters (0 = a point). Decides which
     // inflated nav map copy it is routed on; see components::Radius.
     core::Scalar radius = 0.0;
+
+    // SpawnObstacle only: footprint. A circle of `radius` (the field above) when half_y == 0, otherwise an
+    // axis-aligned box of half extents (radius, half_y). `unit_type` carries components::Obstacle::kind.
+    // If max_health > 0 the obstacle also gets Health/Team/Owner from the unit fields above, so it can
+    // be damaged and destroyed (a tree with 50 HP, a tower with 800); if attack_range and attack_damage
+    // are both > 0 it also gets CombatStats (+ AttackProfile if attack_kind is set): a tower.
+    core::Scalar half_y = 0.0;
+
+    [[nodiscard]] static Command spawn_obstacle_circle(core::math::Vec3 center, core::Scalar radius_meters,
+                                                        std::uint32_t kind = 0) {
+        Command c;
+        c.type = Type::SpawnObstacle;
+        c.position = center;
+        c.max_health = 0.0;  // indestructible unless with_health() says otherwise
+        c.attack_damage = 0.0;  // and harmless unless with_attack() says otherwise
+        c.attack_range = 0.0;
+        c.radius = radius_meters;
+        c.unit_type = kind;
+        return c;
+    }
+    [[nodiscard]] static Command spawn_obstacle_box(core::math::Vec3 center, core::Scalar half_x_meters,
+                                                     core::Scalar half_y_meters, std::uint32_t kind = 0) {
+        Command c = spawn_obstacle_circle(center, half_x_meters, kind);
+        c.half_y = half_y_meters;
+        return c;
+    }
+    [[nodiscard]] static Command remove_obstacle(core::ecs::Entity obstacle) {
+        Command c;
+        c.type = Type::RemoveObstacle;
+        c.entity = obstacle;
+        return c;
+    }
+    // Chainable: gives a spawned obstacle hit points (and a team), so it can be destroyed.
+    [[nodiscard]] Command with_health(core::Scalar hit_points, core::PlayerId owner_player = core::PlayerId{},
+                                       std::int32_t team_id = -1) const {
+        Command c = *this;
+        c.max_health = hit_points;
+        c.owner = owner_player;
+        c.team = team_id;
+        return c;
+    }
+
+    // Chainable: makes a spawned obstacle (with health) a tower that attacks enemies in range. Combine with
+    // as_ranged(windup, projectile_speed) / as_melee(windup) for the attack style (default: instant projectile).
+    [[nodiscard]] Command with_attack(core::Scalar damage, core::Scalar range_meters, core::Scalar cooldown_seconds) const {
+        Command c = *this;
+        c.attack_damage = damage;
+        c.attack_range = range_meters;
+        c.attack_cooldown_seconds = cooldown_seconds;
+        return c;
+    }
 
     [[nodiscard]] Command with_radius(core::Scalar meters) const {
         Command c = *this;

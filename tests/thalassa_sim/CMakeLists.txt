@@ -11,6 +11,7 @@ add_executable(thalassa_sim_tests
     nav_debug_tests.cpp
     crowd_tests.cpp
     chase_tests.cpp
+    obstacle_tests.cpp
 )
 
 target_link_libraries(thalassa_sim_tests

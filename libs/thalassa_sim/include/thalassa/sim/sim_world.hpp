@@ -28,6 +28,7 @@
 // tick() runs, in this fixed order every tick:
 //   1. apply_commands   — Command buffer -> World mutations (spawns, move orders)
 //      (with a nav map: each MoveTo is routed here, see set_nav_map)
+//   1a. obstacle sync   — new/removed Obstacles update the nav working grids; broken routes are replanned
 //   1b. chase_system     — attack orders: walk toward / stop at range of the target
 //   2. steering_system   — Destination (+ Path) -> desired Velocity
 //   3. integration_system — Velocity -> Position (moves units AND projectiles)
@@ -61,6 +62,12 @@ public:
     [[nodiscard]] const std::shared_ptr<const nav::NavMap>& nav_map() const noexcept { return nav_map_; }
     [[nodiscard]] std::uint64_t nav_hash() const noexcept { return nav_map_ ? nav_map_->hash() : 0; }
     [[nodiscard]] const nav::PathPlanner* path_planner() const noexcept { return planner_.get(); }
+    // Terrain + dynamic obstacles (null without a nav map). Brought up to date at the start of every tick.
+    [[nodiscard]] const nav::NavWorld* nav_world() const noexcept { return planner_ ? &planner_->nav_world() : nullptr; }
+    // Re-derives obstacle state from the components (called after loading a snapshot).
+    void resync_nav() {
+        if (planner_) (void)planner_->nav_world().sync(ecs_world_);
+    }
 
     // Convenience overload for callers with no commands this tick (e.g.
     // Milestone 1's movement-only tests/sandbox) — equivalent to
@@ -79,6 +86,13 @@ public:
 
         (void)apply_commands(ecs_world_, commands);
 
+        // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
+        // grids, then repair the routes that the change broke, before new orders are planned.
+        if (planner_) {
+            const nav::ObstacleSyncResult change = planner_->nav_world().sync(ecs_world_);
+            (void)planner_->repair_routes(ecs_world_, change);
+        }
+
         // Route every move order issued this tick (in command order: deterministic).
         if (planner_) {
             for (const Command& command : commands) {
@@ -94,7 +108,7 @@ public:
         systems::steering_system(ecs_world_, dt, planner_.get());
         systems::integration_system(ecs_world_, dt);
         spatial_index_.rebuild(ecs_world_);
-        if (systems::crowd_system(ecs_world_, spatial_index_, nav_map_.get(), dt)) {
+        if (systems::crowd_system(ecs_world_, spatial_index_, nav_world(), dt)) {
             spatial_index_.rebuild(ecs_world_);
         }
 

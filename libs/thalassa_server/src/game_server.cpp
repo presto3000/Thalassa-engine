@@ -215,6 +215,9 @@ bool GameServer::validate_and_stamp(Client& client, const MatchState& match, sim
             if (!(command.speed >= 0.0) || command.speed > 1.0e4) return false;
             return true;
         }
+        case sim::Command::Type::SpawnObstacle:
+        case sim::Command::Type::RemoveObstacle:
+            return false;  // server-issued only for now (building placement by clients comes with step 5b)
         case sim::Command::Type::AttackTarget: {
             const auto& world = host_.match_world(client.match).world();
             if (!world.is_alive(command.entity) || !world.is_alive(command.target)) return false;

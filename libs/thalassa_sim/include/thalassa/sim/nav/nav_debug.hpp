@@ -40,6 +40,7 @@ enum class Layer : std::uint8_t {
     Radii,          // every unit's separation circle (step 4)
     Stalled,        // units whose order is not making headway and may give up soon (step 4)
     Chase,          // attack orders: line from each chaser to its target (step 4b)
+    Obstacles,      // footprints of buildings, towers, trees (step 5)
     kCount
 };
 inline constexpr std::size_t kLayerCount = static_cast<std::size_t>(Layer::kCount);
@@ -100,6 +101,23 @@ struct CellRun {
 // additionally keep out of. Empty for class 0.
 [[nodiscard]] std::vector<CellRun> inflated_runs(const NavMap& map, std::size_t cls);
 
+// Blocked cells of size class `cls` as they are NOW (terrain + obstacles), i.e. the working grid.
+[[nodiscard]] std::vector<CellRun> blocked_runs(const NavWorld& nav, std::size_t cls);
+// Cells blocked in class `cls` but not in the working base grid (the unit-size margin around everything).
+[[nodiscard]] std::vector<CellRun> inflated_runs(const NavWorld& nav, std::size_t cls);
+
+// One dynamic obstacle (components::Obstacle).
+struct ObstacleInfo {
+    core::ecs::Entity entity;
+    core::math::Vec3 position;
+    bool is_box = false;
+    core::Scalar half_x = 0.0;  // circle: radius
+    core::Scalar half_y = 0.0;
+    std::uint32_t kind = 0;
+    bool destructible = false;  // has Health
+};
+[[nodiscard]] std::vector<ObstacleInfo> collect_obstacles(const SimWorld& world);
+
 struct UnitRoute {
     core::ecs::Entity entity;
     core::math::Vec3 position;
@@ -138,6 +156,10 @@ struct ChaseLink {
 // Every unit that has a Destination or a Path, in the world's deterministic iteration order.
 [[nodiscard]] std::vector<UnitRoute> collect_routes(const SimWorld& world);
 
+// Same, on the working grids (obstacles included): use this one when the world has a NavWorld.
+[[nodiscard]] PathResult probe_path(const NavWorld& nav, const core::math::Vec3& from, const core::math::Vec3& to,
+                                    core::Scalar unit_radius = 0.0);
+
 // One-off "what would the planner do" query for the given unit size. Uses its own Pathfinder, so
 // it never disturbs the simulation's planner. Returns an empty result (NoPath) if the map is null.
 // The result contains the smoothed path, the raw grid path and every explored cell.
@@ -158,6 +180,8 @@ struct NavDebugSummary {
     std::size_t agents = 0;                          // units with a Radius (crowd separation)
     std::size_t stalled_agents = 0;                  // ... of which currently stalled
     std::size_t chases = 0;                          // attack orders in progress
+    std::size_t obstacles = 0;                       // dynamic obstacles alive
+    std::uint64_t nav_revision = 0;                  // bumps whenever obstacles change
     std::uint64_t searches = 0;                      // planner queries so far
     // Filled in only when a probe was run and passed to summarize().
     std::uint32_t probe_expansions = 0;
