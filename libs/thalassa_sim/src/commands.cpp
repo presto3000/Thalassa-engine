@@ -52,6 +52,42 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                 }
                 break;
             }
+            case Command::Type::SpawnObstacle: {
+                if (!(cmd.radius > 0.0)) break;  // a footprint needs a size
+                const Entity e = world.create_entity();
+                world.emplace<components::Position>(e, components::Position{cmd.position});
+                components::Obstacle ob;
+                ob.half_x = cmd.radius;
+                ob.half_y = cmd.half_y > 0.0 ? cmd.half_y : cmd.radius;
+                ob.shape = cmd.half_y > 0.0 ? components::Obstacle::kBox : components::Obstacle::kCircle;
+                ob.kind = cmd.unit_type;
+                world.emplace<components::Obstacle>(e, ob);
+                if (cmd.max_health > 0.0) {
+                    world.emplace<components::Owner>(e, components::Owner{cmd.owner});
+                    world.emplace<components::Team>(e, components::Team{cmd.team});
+                    world.emplace<components::Health>(e, components::Health{cmd.max_health, cmd.max_health});
+                    if (cmd.attack_range > 0.0 && cmd.attack_damage > 0.0) {
+                        world.emplace<components::CombatStats>(
+                            e, components::CombatStats{cmd.attack_damage, cmd.attack_range, cmd.attack_cooldown_seconds, 0.0});
+                        if (cmd.attack_kind != Command::kNoProfile) {
+                            components::AttackProfile profile;
+                            profile.kind = cmd.attack_kind;
+                            profile.windup_seconds = cmd.attack_windup_seconds;
+                            profile.projectile_speed = cmd.projectile_speed;
+                            world.emplace<components::AttackProfile>(e, profile);
+                            world.emplace<components::AttackState>(e, components::AttackState{});
+                        }
+                    }
+                }
+                spawned.push_back(e);
+                break;
+            }
+            case Command::Type::RemoveObstacle: {
+                if (world.is_alive(cmd.entity) && world.has<components::Obstacle>(cmd.entity)) {
+                    world.destroy_entity(cmd.entity);
+                }
+                break;
+            }
             case Command::Type::AttackTarget: {
                 // Ignored unless both are alive, the attacker can fight, and it is not itself.
                 if (world.is_alive(cmd.entity) && world.is_alive(cmd.target) && cmd.entity != cmd.target &&

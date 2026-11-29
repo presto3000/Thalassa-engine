@@ -2,7 +2,7 @@
 
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/core/types.hpp"
-#include "thalassa/sim/nav/nav_map.hpp"
+#include "thalassa/sim/nav/nav_world.hpp"
 #include "thalassa/sim/spatial_index.hpp"
 
 // Units vs units (pathfinding step 4a): soft collision plus "give up when stuck".
@@ -39,8 +39,8 @@ struct CrowdParams {
 };
 
 // Returns true if any unit's position changed (the caller then rebuilds the spatial index).
-// `index` must be current for the positions in `world`. `map` may be null (no wall check).
-bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav::NavMap* map, core::Scalar dt_seconds,
+// `index` must be current for the positions in `world`. `nav` may be null (no wall check); it supplies terrain AND obstacles.
+bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav::NavWorld* nav, core::Scalar dt_seconds,
                   const CrowdParams& params = {});
 
 }  // namespace thalassa::sim::systems

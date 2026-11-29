@@ -181,3 +181,33 @@ TEST_CASE("attack orders over the network: owners may chase, others are refused"
     }));
     CHECK(rig.server->host().match_world(match).world().has<sim::components::Chase>(mine));
 }
+
+TEST_CASE("obstacles over the network: only the server builds, and every world ends with the same grids", "[nav][net][server][obstacle]") {
+    Rig rig;
+    const auto map = make_map();
+    const auto match = rig.server->create_match(1, map);
+    GameClient& client = rig.add_client(match, map);
+    REQUIRE(rig.run_until(5.0, [&] { return client.joined(); }));
+
+    // A client may not place or remove obstacles (placement rules for players come with step 5b).
+    REQUIRE(client.issue_command(Command::spawn_obstacle_circle({10.0, 10.0, 0.0}, 2.0)));
+    rig.run(0.5);
+    CHECK(rig.server->stats().commands_rejected >= 1);
+
+    // The server builds a house and a tree; clients learn about it through the command stream.
+    const std::uint64_t now_tick = core::to_u64(rig.server->host().match_tick(match));
+    rig.server->schedule_command(match, SimTick{now_tick + 5}, Command::spawn_obstacle_box({10.0, 30.0, 0.0}, 2.0, 3.0, 2));
+    rig.server->schedule_command(match, SimTick{now_tick + 6}, Command::spawn_obstacle_circle({33.0, 20.0, 0.0}, 1.0, 1));
+    rig.run(1.0);
+    rig.server->set_ticking(false);
+    const std::uint64_t target = core::to_u64(rig.server->host().match_tick(match));
+    REQUIRE(rig.run_until(20.0, [&] { return core::to_u64(client.confirmed_tick()) == target; }));
+
+    const auto& server_world = rig.server->host().match_world(match);
+    REQUIRE(server_world.nav_world() != nullptr);
+    REQUIRE(client.confirmed_world().nav_world() != nullptr);
+    CHECK(server_world.nav_world()->obstacle_count() == 2);
+    CHECK(client.confirmed_world().nav_world()->obstacle_count() == 2);
+    CHECK(client.confirmed_world().nav_world()->grid(0).hash() == server_world.nav_world()->grid(0).hash());
+    CHECK(sim::world_checksum(client.confirmed_world()) == sim::world_checksum(server_world));
+}

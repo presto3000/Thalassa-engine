@@ -8,6 +8,7 @@ add_library(thalassa_sim STATIC
     src/nav/nav_grid.cpp
     src/nav/pathfinder.cpp
     src/nav/nav_map.cpp
+    src/nav/nav_world.cpp
     src/nav/path_planner.cpp
     src/nav/nav_debug.cpp
     src/commands.cpp

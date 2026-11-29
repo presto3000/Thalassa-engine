@@ -191,6 +191,40 @@ TEST_CASE("nav debug: chase links are reported", "[nav][debug][chase]") {
     CHECK(summarize(w).chases == 1);
 }
 
+TEST_CASE("nav debug: obstacles show up in the working-grid helpers", "[nav][debug][obstacle]") {
+    SimWorld w(1);
+    w.set_nav_map(NavMap::create(NavGrid(1.0, 0.0, 0.0, 40, 40), {1.2}));
+    (void)sim::apply_commands(w.world(), {Command::spawn_obstacle_box({20.0, 20.0, 0.0}, 2.0, 1.0, 2).with_health(60.0, core::PlayerId{}, 9),
+                                          Command::spawn_obstacle_circle({10.0, 10.0, 0.0}, 1.0, 1)});
+    CHECK(blocked_runs(*w.nav_world(), 0).empty());  // not synced yet: the next tick does it
+    w.tick(SimTick{0}, {});
+    const auto obstacles = collect_obstacles(w);
+    REQUIRE(obstacles.size() == 2);
+    const auto box = std::find_if(obstacles.begin(), obstacles.end(), [](const ObstacleInfo& o) { return o.is_box; });
+    const auto circle = std::find_if(obstacles.begin(), obstacles.end(), [](const ObstacleInfo& o) { return !o.is_box; });
+    REQUIRE(box != obstacles.end());
+    REQUIRE(circle != obstacles.end());
+    CHECK(box->destructible);
+    CHECK(box->half_x == 2.0);
+    CHECK(box->half_y == 1.0);
+    CHECK_FALSE(circle->destructible);
+    CHECK(circle->half_y == 1.0);  // a circle reports its radius on both axes
+
+    std::size_t cells = 0;
+    for (const CellRun& r : blocked_runs(*w.nav_world(), 0)) cells += static_cast<std::size_t>(r.x_end - r.x_begin);
+    CHECK(cells > 10);
+    CHECK_FALSE(inflated_runs(*w.nav_world(), 1).empty());
+    const auto summary = summarize(w);
+    CHECK(summary.obstacles == 2);
+    CHECK(summary.blocked_cells == cells);
+    CHECK(summary.nav_revision >= 1);
+
+    // A probe across the building goes around it.
+    const PathResult r = probe_path(*w.nav_world(), {10.0, 20.0, 0.0}, {30.0, 20.0, 0.0});
+    REQUIRE(r.status == PathStatus::Found);
+    CHECK(r.waypoints.size() >= 2);
+}
+
 TEST_CASE("nav debug: probe_path reports the explored cells, raw and smoothed route", "[nav][debug]") {
     const auto map = walled_map();
     const PathResult r = probe_path(*map, {10.0, 10.0, 0.0}, {30.0, 10.0, 0.0});
@@ -214,7 +248,7 @@ TEST_CASE("nav debug: probe_path reports the explored cells, raw and smoothed ro
     CHECK(summary.size_classes == 3);
     CHECK(summary.probe_expansions == r.expansions);
     const auto lines = summary_lines(summary);
-    CHECK(lines.size() == 5);
+    CHECK(lines.size() == 6);
     CHECK(lines[0].starts_with("nav map "));
 
     SimWorld none(1);

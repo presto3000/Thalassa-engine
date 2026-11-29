@@ -17,6 +17,7 @@ Command sample_command() {
                     .with_radius(0.6);
     c.unit_type = 9;
     c.target = thalassa::core::ecs::Entity{11, 4};
+    c.half_y = 2.25;
     return c;
 }
 
@@ -26,7 +27,7 @@ bool same(const Command& a, const Command& b) {
            a.attack_damage == b.attack_damage && a.attack_range == b.attack_range &&
            a.attack_cooldown_seconds == b.attack_cooldown_seconds && a.attack_kind == b.attack_kind &&
            a.attack_windup_seconds == b.attack_windup_seconds && a.projectile_speed == b.projectile_speed &&
-           a.unit_type == b.unit_type && a.radius == b.radius && a.target == b.target;
+           a.unit_type == b.unit_type && a.radius == b.radius && a.target == b.target && a.half_y == b.half_y;
 }
 
 }  // namespace
@@ -56,6 +57,20 @@ TEST_CASE("protocol: a Command is exactly kCommandWireBytes on the wire and roun
     REQUIRE(read_command(r3, out));
     REQUIRE(same(out, atk));
     REQUIRE(out.type == Command::Type::AttackTarget);
+
+    const Command obs = Command::spawn_obstacle_box({4.0, 5.0, 0.0}, 2.0, 3.0, 7).with_health(40.0, thalassa::core::PlayerId{}, 9);
+    WireWriter w4;
+    write_command(w4, obs);
+    WireReader r4(w4.bytes());
+    REQUIRE(read_command(r4, out));
+    REQUIRE(same(out, obs));
+    REQUIRE(out.type == Command::Type::SpawnObstacle);
+    const Command rem = Command::remove_obstacle(thalassa::core::ecs::Entity{3, 1});
+    WireWriter w5;
+    write_command(w5, rem);
+    WireReader r5(w5.bytes());
+    REQUIRE(read_command(r5, out));
+    REQUIRE(out.type == Command::Type::RemoveObstacle);
 
     // A command type beyond the known ones is refused.
     std::vector<std::byte> bad = w3.bytes();

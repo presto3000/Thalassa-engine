@@ -64,6 +64,8 @@ void save_world(const SimWorld& world, ByteWriter& writer) {
     save_component(world.world().find_pool<components::MoveProgress>());
     // Attack-order slice (snapshot v6):
     save_component(world.world().find_pool<components::Chase>());
+    // Obstacle slice (snapshot v7):
+    save_component(world.world().find_pool<components::Obstacle>());
 }
 
 void load_world(SimWorld& world, ByteReader& reader) {
@@ -94,10 +96,12 @@ void load_world(SimWorld& world, ByteReader& reader) {
     world.world().ensure_pool<Path>().deserialize(reader);
     world.world().ensure_pool<components::MoveProgress>().deserialize(reader);
     world.world().ensure_pool<components::Chase>().deserialize(reader);
+    world.world().ensure_pool<components::Obstacle>().deserialize(reader);
 
     world.rng().restore(rng_state, rng_inc);
     world.set_ticks_simulated(ticks);
     world.rebuild_spatial_index();
+    world.resync_nav();
 }
 
 }  // namespace thalassa::sim

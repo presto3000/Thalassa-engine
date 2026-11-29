@@ -33,6 +33,7 @@ void write_command(ByteWriter& w, const Command& c) {
     w.write_pod(c.unit_type);
     w.write_pod(c.radius);
     w.write_pod(c.target);
+    w.write_pod(c.half_y);
 }
 
 Command read_command(ByteReader& r) {
@@ -53,6 +54,7 @@ Command read_command(ByteReader& r) {
     c.unit_type = r.read_pod<std::uint32_t>();
     c.radius = r.read_pod<core::Scalar>();
     c.target = r.read_pod<core::ecs::Entity>();
+    c.half_y = r.read_pod<core::Scalar>();
     return c;
 }
 

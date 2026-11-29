@@ -9,7 +9,7 @@ namespace thalassa::sim::nav::debug {
 namespace {
 constexpr const char* kNames[kLayerCount] = {"grid",   "coords",    "paths",   "destinations", "partial",
                                               "explored", "inflated", "smoothing", "panel", "radii",
-                                              "stalled", "chase"};
+                                              "stalled", "chase", "obstacles"};
 static_assert(sizeof(kNames) / sizeof(kNames[0]) == kLayerCount, "add a name for every Layer");
 
 constexpr std::uint32_t bit(Layer l) noexcept { return 1u << static_cast<unsigned>(l); }
@@ -138,6 +138,34 @@ std::vector<ChaseLink> collect_chases(const SimWorld& world) {
     return out;
 }
 
+std::vector<CellRun> blocked_runs(const NavWorld& nav, std::size_t cls) {
+    if (cls >= nav.class_count()) return {};
+    return runs_where(nav.grid(cls), nullptr);
+}
+
+std::vector<CellRun> inflated_runs(const NavWorld& nav, std::size_t cls) {
+    if (cls == 0 || cls >= nav.class_count()) return {};
+    return runs_where(nav.grid(cls), &nav.grid(0));
+}
+
+std::vector<ObstacleInfo> collect_obstacles(const SimWorld& world) {
+    using namespace components;
+    std::vector<ObstacleInfo> out;
+    const core::ecs::World& w = world.world();
+    w.each<Obstacle, Position>([&](core::ecs::Entity e, const Obstacle& ob, const Position& pos) {
+        ObstacleInfo o;
+        o.entity = e;
+        o.position = pos.value;
+        o.is_box = ob.shape == Obstacle::kBox;
+        o.half_x = ob.half_x;
+        o.half_y = o.is_box ? ob.half_y : ob.half_x;
+        o.kind = ob.kind;
+        o.destructible = w.has<Health>(e);
+        out.push_back(o);
+    });
+    return out;
+}
+
 std::vector<UnitRoute> collect_routes(const SimWorld& world) {
     using namespace components;
     std::vector<UnitRoute> out;
@@ -174,6 +202,15 @@ PathResult probe_path(const NavMap& map, const core::math::Vec3& from, const cor
     return finder.find_path(from, to, options);
 }
 
+PathResult probe_path(const NavWorld& nav, const core::math::Vec3& from, const core::math::Vec3& to,
+                      core::Scalar unit_radius) {
+    Pathfinder finder(nav.grid(nav.map().class_for_radius(unit_radius)));
+    PathOptions options;
+    options.keep_raw = true;
+    options.record_explored = true;
+    return finder.find_path(from, to, options);
+}
+
 NavDebugSummary summarize(const SimWorld& world, const PathResult* probe) {
     NavDebugSummary s;
     const auto& map = world.nav_map();
@@ -184,7 +221,7 @@ NavDebugSummary summarize(const SimWorld& world, const PathResult* probe) {
         s.grid_height = map->base().height();
         s.cell_size = map->base().cell_size();
         s.size_classes = map->class_count();
-        for (const CellRun& r : blocked_runs(map->base())) s.blocked_cells += static_cast<std::size_t>(r.x_end - r.x_begin);
+        for (const CellRun& r : (world.nav_world() != nullptr ? blocked_runs(world.nav_world()->grid(0)) : blocked_runs(map->base()))) s.blocked_cells += static_cast<std::size_t>(r.x_end - r.x_begin);
     }
     if (world.path_planner() != nullptr) s.searches = world.path_planner()->searches();
     for (const UnitRoute& r : collect_routes(world)) {
@@ -197,6 +234,10 @@ NavDebugSummary summarize(const SimWorld& world, const PathResult* probe) {
         if (a.stalled_windows > 0) ++s.stalled_agents;
     }
     s.chases = collect_chases(world).size();
+    if (world.nav_world() != nullptr) {
+        s.obstacles = world.nav_world()->obstacle_count();
+        s.nav_revision = world.nav_world()->revision();
+    }
     if (probe != nullptr) {
         s.probe_expansions = probe->expansions;
         s.probe_cost = probe->cost;
@@ -221,6 +262,7 @@ std::vector<std::string> summary_lines(const NavDebugSummary& s) {
                     std::to_string(s.units_with_path) + " on a path, " + std::to_string(s.partial_paths) + " partial, " +
                     std::to_string(s.agents) + " crowd agents, " + std::to_string(s.stalled_agents) + " stalled, " +
                     std::to_string(s.chases) + " chasing");
+    lines.push_back("obstacles: " + std::to_string(s.obstacles) + " (nav revision " + std::to_string(s.nav_revision) + ")");
     lines.push_back("searches so far: " + std::to_string(s.searches));
     if (s.probe_explored != 0 || s.probe_expansions != 0) {
         lines.push_back("probe: " + std::to_string(s.probe_expansions) + " expansions, " +

@@ -54,12 +54,13 @@ void write_command(WireWriter& w, const sim::Command& c) {
     w.f64(c.radius);
     w.u32(c.target.index());
     w.u32(c.target.generation());
+    w.f64(c.half_y);
 }
 
 bool read_command(WireReader& r, sim::Command& out) {
     sim::Command c;
     const std::uint8_t type = r.u8();
-    if (type > static_cast<std::uint8_t>(sim::Command::Type::AttackTarget)) return false;
+    if (type > static_cast<std::uint8_t>(sim::Command::Type::RemoveObstacle)) return false;
     c.type = static_cast<sim::Command::Type>(type);
     const std::uint32_t index = r.u32();
     const std::uint32_t generation = r.u32();
@@ -80,12 +81,13 @@ bool read_command(WireReader& r, sim::Command& out) {
     const std::uint32_t target_index = r.u32();
     const std::uint32_t target_generation = r.u32();
     c.target = core::ecs::Entity(target_index, target_generation);
+    c.half_y = r.f64();
     if (!r.ok()) return false;
 
     // Untrusted numbers: NaN/inf would poison the deterministic simulation.
     if (!finite(c.position) || !finite(c.speed) || !finite(c.max_health) || !finite(c.attack_damage) ||
         !finite(c.attack_range) || !finite(c.attack_cooldown_seconds) || !finite(c.attack_windup_seconds) ||
-        !finite(c.projectile_speed) || !finite(c.radius) || c.radius < 0.0 || c.radius > 1.0e3) {
+        !finite(c.projectile_speed) || !finite(c.radius) || !finite(c.half_y) || c.half_y < 0.0 || c.half_y > 1.0e3 || c.radius < 0.0 || c.radius > 1.0e3) {
         return false;
     }
     if (c.attack_kind != sim::Command::kNoProfile && c.attack_kind != 0 && c.attack_kind != 1) return false;
