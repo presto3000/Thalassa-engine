@@ -104,7 +104,8 @@ TEST_CASE("Combat resolution is deterministic across two independent identical r
         // perfectly symmetric grid makes every unit's fight literally
         // identical to its mirror-image opponent's, which is real
         // determinism but doesn't exercise target-selection/tie-breaking
-        // the way an asymmetric fight does
+        // the way an asymmetric fight does — see
+        // docs/milestone2_combat_design.md.
         for (int i = 0; i < 20; ++i) {
             const auto x = world.rng().next_scalar01() * 40.0;
             spawn_unit(world, {x, 0.0, 0.0}, 0, 100.0, 12.0, 15.0, 0.5);

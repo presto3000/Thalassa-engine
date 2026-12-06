@@ -5,6 +5,7 @@
 
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/footprint.hpp"
 
 namespace thalassa::sim::systems {
 
@@ -73,7 +74,7 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
             if (world.is_alive(wanted) && world.has<Team>(wanted) && world.has<Health>(wanted) &&
                 world.has<Position>(wanted) && world.get<Team>(wanted).id != team.id &&
                 world.get<Health>(wanted).current > 0.0 &&
-                (world.get<Position>(wanted).value - pos.value).length_sq() <= stats.attack_range * stats.attack_range) {
+                attack_distance(world, wanted, pos.value) <= stats.attack_range) {
                 return wanted;
             }
         }
@@ -135,8 +136,7 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
                 const bool target_ok =
                     world.is_alive(state.target) && world.has<Health>(state.target) &&
                     world.has<Position>(state.target) && world.get<Health>(state.target).current > 0.0 &&
-                    (world.get<Position>(state.target).value - pos.value).length_sq() <=
-                        stats.attack_range * stats.attack_range;
+                    attack_distance(world, state.target, pos.value) <= stats.attack_range;
                 if (!target_ok) {
                     if (events != nullptr) {
                         events->emit(SimEvent{SimEvent::Type::AttackCancelled, 0, e, state.target, Entity{}, pos.value, 0.0});

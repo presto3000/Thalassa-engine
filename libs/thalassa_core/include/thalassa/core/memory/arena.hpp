@@ -12,7 +12,8 @@
 
 // Linear/arena allocator used throughout thalassa_core/sim for per-frame and
 // per-world scratch allocations. No exceptions are thrown on allocation
-// failure in the hot-path `allocate()` — it returns nullptr. Callers in hot code must
+// failure in the hot-path `allocate()` — it returns nullptr, matching the
+// "no exceptions in hot paths" coding standard. Callers in hot code must
 // check; callers in cold/init code may use `allocate_or_abort()`.
 
 namespace thalassa::core::memory {

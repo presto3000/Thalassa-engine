@@ -7,7 +7,7 @@
 // Entity handles pack a generation counter alongside the index so a stale
 // handle to a destroyed-and-recycled entity slot is detectable rather than
 // silently aliasing a new entity — important once networking/prediction
-// holds onto entity references across ticks.
+// (Milestone 3) holds onto entity references across ticks.
 
 namespace thalassa::core::ecs {
 

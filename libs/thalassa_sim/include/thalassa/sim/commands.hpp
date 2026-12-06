@@ -8,6 +8,8 @@
 #include "thalassa/core/ecs/entity.hpp"
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/core/types.hpp"
+#include "thalassa/sim/events.hpp"
+#include "thalassa/sim/placement.hpp"
 
 namespace thalassa::core::ecs {
 class World;  // forward declaration: apply_commands only needs a reference/pointer here
@@ -45,6 +47,8 @@ struct Command {
         AttackTarget,  // go after `target` until it is in attack range, then fight it (see systems/chase.hpp)
         SpawnObstacle,   // a building / tower / tree footprint appears (see components::Obstacle)
         RemoveObstacle,  // `entity` (an obstacle) is destroyed and its space reopens
+        PlaceBuilding,   // like SpawnObstacle, but only if check_placement() allows it (see placement.hpp);
+                         // otherwise nothing is created and a BuildingRejected event is emitted
     };
 
     Type type = Type::MoveTo;
@@ -116,6 +120,26 @@ struct Command {
                                                      core::Scalar half_y_meters, std::uint32_t kind = 0) {
         Command c = spawn_obstacle_circle(center, half_x_meters, kind);
         c.half_y = half_y_meters;
+        return c;
+    }
+    // A building the player asks to put down; same footprint/health/attack fields as SpawnObstacle, and
+    // `owner`/`team` identify who builds it. The placement rules decide when the command executes.
+    [[nodiscard]] static Command place_building_box(core::math::Vec3 center, core::Scalar half_x_meters,
+                                                     core::Scalar half_y_meters, core::PlayerId builder,
+                                                     std::int32_t team_id, std::uint32_t kind = 2) {
+        Command c = spawn_obstacle_box(center, half_x_meters, half_y_meters, kind);
+        c.type = Type::PlaceBuilding;
+        c.owner = builder;
+        c.team = team_id;
+        return c;
+    }
+    [[nodiscard]] static Command place_building_circle(core::math::Vec3 center, core::Scalar radius_meters,
+                                                        core::PlayerId builder, std::int32_t team_id,
+                                                        std::uint32_t kind = 2) {
+        Command c = spawn_obstacle_circle(center, radius_meters, kind);
+        c.type = Type::PlaceBuilding;
+        c.owner = builder;
+        c.team = team_id;
         return c;
     }
     [[nodiscard]] static Command remove_obstacle(core::ecs::Entity obstacle) {
@@ -221,8 +245,18 @@ struct Command {
 // the returned list (not even a placeholder), so callers that issued N
 // spawn commands read the first N entries positionally against just their
 // spawn commands, not against `commands` as a whole.
+//
+// `context` supplies what PlaceBuilding needs (terrain map, rules, event sink); without it a
+// PlaceBuilding is checked against the world only (no map bounds / terrain). A PlaceBuilding that is
+// accepted also contributes its new Entity to the returned list, like a spawn.
+struct CommandContext {
+    const nav::NavMap* map = nullptr;
+    PlacementRules rules{};
+    EventBuffer* events = nullptr;
+};
 [[nodiscard]] std::vector<core::ecs::Entity> apply_commands(core::ecs::World& world,
-                                                              const std::vector<Command>& commands);
+                                                              const std::vector<Command>& commands,
+                                                              const CommandContext* context = nullptr);
 
 // CommandLog: records which Commands were applied on which simulation
 // tick, so a match can be reconstructed by replaying them against a fresh

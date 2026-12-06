@@ -93,19 +93,21 @@ struct CombatStats {
 struct Projectile {
     core::Scalar damage = 0.0;
     std::int32_t owner_team = 0;
+    // Explicit field in place of what used to be implicit padding. Padding bytes are NOT preserved by
+    // compiler-generated copies in optimized builds (a copy may move only the members), so a struct with
+    // padding that is serialized/hashed as raw bytes gives different checksums in Debug and Release.
+    std::int32_t reserved_ = 0;
     core::Scalar ttl_seconds = 3.0;
-    // Explicit trailing padding is NOT possible here (layout is
-    // {double, int32, <4 pad>, double}); instead construct via make() so
-    // the padding bytes are zeroed.
+
     [[nodiscard]] static Projectile make(core::Scalar dmg, std::int32_t team, core::Scalar ttl) noexcept {
         Projectile p;
-        std::memset(static_cast<void*>(&p), 0, sizeof p);  // zero implicit padding: raw-byte snapshots/checksums must be deterministic
         p.damage = dmg;
         p.owner_team = team;
         p.ttl_seconds = ttl;
         return p;
     }
 };
+static_assert(sizeof(Projectile) == 8 + 4 + 4 + 8, "Projectile must have no implicit padding");
 
 // How a unit's basic attack is delivered. OPTIONAL component: a unit WITHOUT
 // AttackProfile keeps the Milestone 2 behaviour (instantly fires a basic

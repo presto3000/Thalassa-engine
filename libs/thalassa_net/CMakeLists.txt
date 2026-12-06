@@ -8,7 +8,9 @@ add_library(thalassa_net STATIC
 )
 add_library(thalassa::net ALIAS thalassa_net)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# UdpTransport uses POSIX sockets (Linux/macOS). On Windows the Unreal plugin
+# supplies its own ITransport over FSocket instead (ThalassaBridgeUE).
+if(NOT WIN32)
     target_sources(thalassa_net PRIVATE src/udp_transport.cpp)
 endif()
 

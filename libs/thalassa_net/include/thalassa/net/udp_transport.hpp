@@ -87,7 +87,7 @@ private:
     UdpTransport() = default;
     PeerId register_peer(const Address& address);
 
-    int fd_ = -1; // descriptor of the bound UDP socket (IPv4, non-blocking)
+    int fd_ = -1;
     std::uint16_t local_port_ = 0;
     std::size_t max_peers_ = 4096;
     PeerId next_peer_ = 1;

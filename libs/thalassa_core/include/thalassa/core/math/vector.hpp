@@ -89,8 +89,9 @@ struct Vec3 {
 [[nodiscard]] constexpr Vec3 operator*(Scalar s, const Vec3& v) noexcept { return v * s; }
 
 // Quaternion (w, x, y, z) for deterministic orientation. Multiplication and
-// normalization for now; more (slerp,
-// axis-angle) will be added alongside the movement/steering systems in.
+// normalization are the only operations Milestone 0/1 need; more (slerp,
+// axis-angle) will be added alongside the movement/steering systems in
+// Milestone 1.
 struct Quat {
     Scalar w = 1.0;
     Scalar x = 0.0;

@@ -217,7 +217,9 @@ bool GameServer::validate_and_stamp(Client& client, const MatchState& match, sim
         }
         case sim::Command::Type::SpawnObstacle:
         case sim::Command::Type::RemoveObstacle:
-            return false;  // server-issued only for now (building placement by clients comes with step 5b)
+            return false;  // server-issued only
+        case sim::Command::Type::PlaceBuilding:
+            return false;  // client-requested buildings arrive with a server-side catalog (step 5b-2b)
         case sim::Command::Type::AttackTarget: {
             const auto& world = host_.match_world(client.match).world();
             if (!world.is_alive(command.entity) || !world.is_alive(command.target)) return false;

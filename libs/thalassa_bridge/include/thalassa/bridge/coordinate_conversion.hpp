@@ -4,7 +4,7 @@
 #include "thalassa/core/types.hpp"
 
 // Coordinate/unit conversion between Thalassa's internal convention and
-// Unreal Engine's:
+// Unreal Engine's, per docs/milestone4_ue5_integration_design.md:
 //
 //   Thalassa: right-handed, Z-up, meters.       X-forward, Y-left.
 //   Unreal:   left-handed, Z-up, centimeters.   X-forward, Y-right.
@@ -16,7 +16,7 @@
 // the design doc's "What's verified here, and what isn't" section.
 //
 // UE5's own FVector uses float (single precision); Thalassa's Scalar is
-// double. These conversions
+// double (see docs/floating_point_policy.md). These conversions
 // deliberately take/return plain double triples (x, y, z) rather than a
 // Vec3 on the "Unreal side," so the UE5-facing call site (which does have
 // FVector) does the final narrowing to float explicitly and visibly,

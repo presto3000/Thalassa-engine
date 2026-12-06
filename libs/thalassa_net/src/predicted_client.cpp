@@ -29,7 +29,7 @@ void PredictedClient::reconcile(core::SimTick authoritative_tick, const sim::Com
     // 3: rebuild predicted_world_ as a copy of the now-corrected
     // confirmed_world_, via the existing (already-tested) snapshot
     // serialization rather than requiring SimWorld/World to be
-    // copy-constructible
+    // copy-constructible — see docs/milestone3_networking_design.md.
     const auto target_predicted_tick = predicted_tick_;  // where local prediction had reached before this call
 
     core::serialization::ByteWriter writer;

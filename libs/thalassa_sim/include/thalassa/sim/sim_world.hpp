@@ -59,6 +59,16 @@ public:
         nav_map_ = std::move(map);
         planner_ = nav_map_ ? std::make_unique<nav::PathPlanner>(nav_map_) : nullptr;
     }
+    // Rules PlaceBuilding is checked against. Part of the match setup (not of snapshots): every peer
+    // and a replay must use the same values.
+    void set_placement_rules(const PlacementRules& rules) noexcept { placement_rules_ = rules; }
+    [[nodiscard]] const PlacementRules& placement_rules() const noexcept { return placement_rules_; }
+    // "Could a building with this footprint go here right now?" (same function the tick runs; for server
+    // pre-checks and client placement previews).
+    [[nodiscard]] PlacementResult check_placement(const core::math::Vec3& center,
+                                                  const components::Obstacle& footprint) const {
+        return sim::check_placement(ecs_world_, nav_map_.get(), center, footprint, placement_rules_);
+    }
     [[nodiscard]] const std::shared_ptr<const nav::NavMap>& nav_map() const noexcept { return nav_map_; }
     [[nodiscard]] std::uint64_t nav_hash() const noexcept { return nav_map_ ? nav_map_->hash() : 0; }
     [[nodiscard]] const nav::PathPlanner* path_planner() const noexcept { return planner_.get(); }
@@ -84,7 +94,11 @@ public:
         events_.set_current_tick(ticks_simulated_);
         const core::Scalar dt = tick_duration_seconds_;
 
-        (void)apply_commands(ecs_world_, commands);
+        CommandContext context;
+        context.map = nav_map_.get();
+        context.rules = placement_rules_;
+        context.events = &events_;
+        (void)apply_commands(ecs_world_, commands, &context);
 
         // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
         // grids, then repair the routes that the change broke, before new orders are planned.
@@ -158,6 +172,7 @@ private:
     core::Rng rng_;
     SpatialIndex spatial_index_;
     EventBuffer events_;
+    PlacementRules placement_rules_{};
     std::uint64_t ticks_simulated_ = 0;
     core::Scalar tick_duration_seconds_ = 1.0 / 60.0;
 };

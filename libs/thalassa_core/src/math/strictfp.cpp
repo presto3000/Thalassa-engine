@@ -7,7 +7,7 @@ namespace thalassa::core::math::strictfp {
 
 namespace {
 
-// Fixed iteration count: correctness for operating range (game-world
+// Fixed iteration count: correctness for our operating range (game-world
 // distances, never subnormal/near-infinite) is verified in unit tests, and
 // a *fixed* count is what makes this deterministic regardless of how close
 // to converged any particular intermediate value is.

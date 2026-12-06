@@ -29,12 +29,12 @@
 // matches a top-down RTS/MOBA ground plane; revisit if verticality
 // (cliffs/flying units needing 3D broad-phase) becomes gameplay-relevant.
 //
-// scope: full clear()+re-insert per query cycle (typically
+// Milestone 1 scope: full clear()+re-insert per query cycle (typically
 // once per sim tick, see thalassa::sim::SimWorld). This is O(entity count)
 // per tick, which is intentionally simple and correct; an incremental
 // update API (move an entry without a full rebuild) is a likely
 // optimization once profiling says a full rebuild is the bottleneck at
-// higher entity counts than targets (5000-10000).
+// higher entity counts than Milestone 1 targets (5000-10000).
 
 namespace thalassa::core::spatial {
 

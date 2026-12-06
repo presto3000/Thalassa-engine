@@ -3,6 +3,8 @@ add_executable(thalassa_core_tests
     strictfp_tests.cpp
     random_and_timestep_tests.cpp
     vector_tests.cpp
+    spatial_tests.cpp
+    serialization_tests.cpp
 )
 
 target_link_libraries(thalassa_core_tests
