@@ -7,6 +7,7 @@
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/damage.hpp"
 #include "thalassa/sim/footprint.hpp"
+#include "thalassa/sim/modifiers.hpp"
 #include "thalassa/sim/stats.hpp"
 
 namespace thalassa::sim::systems {
@@ -117,11 +118,26 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         const std::uint32_t owner_player =
             world.has<components::Owner>(e) ? world.get<components::Owner>(e).player.value() : 0xFFFFFFFFu;
         stats.cooldown_remaining_seconds -= dt_seconds;
+        // Stunned or disarmed units can not attack; a swing in progress is interrupted (no cooldown cost).
+        const bool cannot_attack = (eff.state_flags & (kStateStunned | kStateDisarmed)) != 0;
 
         // ---- Windup/release flow (heroes with an AttackProfile) ----------
         if (world.has<AttackProfile>(e) && world.has<AttackState>(e)) {
             const AttackProfile& profile = world.get<AttackProfile>(e);
             AttackState& state = world.get<AttackState>(e);
+
+            if (cannot_attack) {
+                if (state.phase == AttackState::kWindup) {
+                    if (events != nullptr) {
+                        events->emit(SimEvent{SimEvent::Type::AttackCancelled, 0, e, state.target, Entity{}, pos.value, 0.0});
+                    }
+                    state.phase = AttackState::kIdle;
+                    state.target = Entity{};
+                    state.windup_remaining_seconds = 0.0;
+                    stats.cooldown_remaining_seconds = 0.0;
+                }
+                return;
+            }
 
             // Releases the attack at the current tick: melee = deferred
             // direct damage, ranged = deferred projectile.
@@ -188,6 +204,9 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         }
 
         // ---- Legacy flow (no AttackProfile): instant basic projectile ----
+        if (cannot_attack) {
+            return;
+        }
         if (stats.cooldown_remaining_seconds > 0.0) {
             return;
         }

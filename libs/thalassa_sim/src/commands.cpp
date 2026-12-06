@@ -2,6 +2,7 @@
 
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/modifiers.hpp"
 
 namespace thalassa::sim {
 
@@ -113,6 +114,14 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                     events->emit(SimEvent{SimEvent::Type::BuildingPlaced, 0, Entity{}, e, Entity{}, cmd.position,
                                           static_cast<core::Scalar>(cmd.unit_type), 0.0});
                 }
+                break;
+            }
+            case Command::Type::ApplyModifier: {
+                const core::Scalar dt = context != nullptr ? context->tick_duration_seconds : 1.0 / 60.0;
+                (void)apply_modifier(world, builtin_catalog(),
+                                     ModifierApplication{cmd.entity, cmd.target, cmd.unit_type,
+                                                         cmd.speed > 0.0 && cmd.speed < 1.0e5 ? cmd.speed : 0.0},
+                                     dt);
                 break;
             }
             case Command::Type::RemoveObstacle: {

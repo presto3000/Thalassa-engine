@@ -1,16 +1,25 @@
 #include "thalassa/sim/stats.hpp"
 
+#include <algorithm>
+#include <map>
 #include <vector>
+
+#include "thalassa/sim/modifiers.hpp"
 
 namespace thalassa::sim {
 
 using components::CombatStats;
 using components::Defense;
+using components::Modifier;
 using components::Stats;
+using core::Scalar;
 using core::ecs::Entity;
 using core::ecs::World;
 
-Stats derive_stats(const World& world, Entity e) {
+namespace {
+
+// Base stats + the given modifiers (entities, already in entity order).
+Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modifiers) {
     Stats s;
     if (world.has<CombatStats>(e)) {
         const CombatStats& c = world.get<CombatStats>(e);
@@ -23,9 +32,42 @@ Stats derive_stats(const World& world, Entity e) {
         s.armor = d.armor;
         s.magic_resist = d.magic_resist;
     }
-    // A2: fold the unit's modifiers in here (additive first, then multiplicative, in entity order).
+
+    Scalar move_pct = 0.0;
+    Scalar attack_speed_pct = 0.0;
+    for (const Entity me : modifiers) {
+        const Modifier& m = world.get<Modifier>(me);
+        const ModifierDef* def = builtin_catalog().find(m.def);
+        if (def == nullptr) continue;
+        const Scalar k = static_cast<Scalar>(m.stacks);
+        s.armor += def->armor_add * k;
+        s.magic_resist += def->magic_resist_add * k;
+        s.attack_damage += def->attack_damage_add * k;
+        move_pct += def->move_speed_pct * k;
+        attack_speed_pct += def->attack_speed_pct * k;
+        s.state_flags |= def->state_flags;
+    }
+
+    if (s.attack_damage < 0.0) s.attack_damage = 0.0;
+    s.speed_scale = std::max(0.0, 1.0 + move_pct);
+    if ((s.state_flags & (kStateStunned | kStateRooted)) != 0) s.speed_scale = 0.0;
+    if (attack_speed_pct != 0.0) {
+        const Scalar factor = std::clamp(1.0 + attack_speed_pct, 0.2, 7.0);  // Dota's attack speed bounds
+        s.attack_cooldown_seconds /= factor;
+    }
     return s;
 }
+
+std::vector<Entity> modifiers_of(const World& world, Entity target) {
+    std::vector<Entity> list;
+    world.each<Modifier>([&](Entity me, const Modifier& m) { if (m.target == target) list.push_back(me); });
+    std::sort(list.begin(), list.end(), [](Entity a, Entity b) { return a.index() < b.index(); });
+    return list;
+}
+
+}  // namespace
+
+Stats derive_stats(const World& world, Entity e) { return derive_with(world, e, modifiers_of(world, e)); }
 
 Stats get_stats(const World& world, Entity e) {
     if (world.has<Stats>(e)) return world.get<Stats>(e);
@@ -39,11 +81,23 @@ core::Scalar speed_scale(const World& world, Entity e) {
 namespace systems {
 
 void stats_system(World& world) {
+    // Modifiers grouped by target in one pass (instead of one scan per unit), each list in entity order.
+    std::map<std::uint64_t, std::vector<Entity>> by_target;
+    std::vector<Entity> all;
+    world.each<Modifier>([&all](Entity me, const Modifier&) { all.push_back(me); });
+    std::sort(all.begin(), all.end(), [](Entity a, Entity b) { return a.index() < b.index(); });
+    for (const Entity me : all) {
+        const Entity t = world.get<Modifier>(me).target;
+        by_target[(static_cast<std::uint64_t>(t.index()) << 32) | t.generation()].push_back(me);
+    }
+
     // Collected first: emplacing into the Stats pool while iterating another pool is not allowed.
     std::vector<Entity> units;
     world.each<components::Health>([&units](Entity e, const components::Health&) { units.push_back(e); });
+    static const std::vector<Entity> kNone;
     for (const Entity e : units) {
-        const Stats fresh = derive_stats(world, e);
+        const auto it = by_target.find((static_cast<std::uint64_t>(e.index()) << 32) | e.generation());
+        const Stats fresh = derive_with(world, e, it == by_target.end() ? kNone : it->second);
         if (world.has<Stats>(e)) {
             world.get<Stats>(e) = fresh;
         } else {

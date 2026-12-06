@@ -138,8 +138,29 @@ struct Stats {
     core::Scalar attack_cooldown_seconds = 0.0;
     core::Scalar armor = 0.0;
     core::Scalar magic_resist = 0.0;
-    core::Scalar speed_scale = 1.0;  // multiplies the speed of every move order (slows/hastes)
+    core::Scalar speed_scale = 1.0;  // multiplies the speed of every move order (slows/hastes; 0 when stunned/rooted)
+    std::uint32_t state_flags = 0;   // StateFlag bits from active modifiers (stunned, rooted, ...), see modifiers.hpp
+    std::uint32_t reserved_ = 0;
 };
+
+// One active effect on a unit (poison, slow, stun, buff ...). Every effect instance is its own entity (no
+// Position, just this), so it is saved in snapshots, ordered deterministically and found by ordinary queries.
+// What the effect DOES comes from the data table entry `def` (ModifierDef in modifiers.hpp); this struct holds
+// only the per-instance state. `source_team` / `source_player` are copied at application so credit for a poison
+// kill survives the caster dying.
+struct Modifier {
+    core::ecs::Entity target{};
+    core::ecs::Entity source{};
+    std::uint32_t def = 0;
+    std::int32_t ticks_left = 0;
+    std::int32_t stacks = 1;
+    std::int32_t pulse_ticks_left = 0;  // ticks until the next periodic effect (0 = the def has none)
+    std::int32_t pulse_interval = 0;    // ticks between periodic effects, in ticks
+    std::int32_t source_team = -1;
+    std::uint32_t source_player = 0xFFFFFFFFu;
+    std::uint32_t reserved_ = 0;
+};
+static_assert(sizeof(Modifier) == 8 + 8 + 4 * 8, "Modifier must have no implicit padding");
 
 // Who dealt the damage that is (about to be) killing this entity, copied when the damage lands so the credit
 // survives the attacker dying. Absent until the entity has been damaged. See kills.hpp.

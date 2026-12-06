@@ -49,6 +49,8 @@ struct Command {
         RemoveObstacle,  // `entity` (an obstacle) is destroyed and its space reopens
         PlaceBuilding,   // like SpawnObstacle, but only if check_placement() allows it (see placement.hpp);
                          // otherwise nothing is created and a BuildingRejected event is emitted
+        ApplyModifier,   // `entity` gets modifier `unit_type` (a ModifierDef id) from `target` (the source, optional)
+                         // for `speed` seconds (0 = the modifier's default length). Server-issued only.
     };
 
     Type type = Type::MoveTo;
@@ -140,6 +142,16 @@ struct Command {
         c.type = Type::PlaceBuilding;
         c.owner = builder;
         c.team = team_id;
+        return c;
+    }
+    [[nodiscard]] static Command apply_modifier(core::ecs::Entity target_unit, std::uint32_t modifier_def,
+                                                 core::ecs::Entity source_unit = {}, core::Scalar seconds = 0.0) {
+        Command c;
+        c.type = Type::ApplyModifier;
+        c.entity = target_unit;
+        c.target = source_unit;
+        c.unit_type = modifier_def;
+        c.speed = seconds;
         return c;
     }
     [[nodiscard]] static Command remove_obstacle(core::ecs::Entity obstacle) {
@@ -263,6 +275,7 @@ struct CommandContext {
     const nav::NavMap* map = nullptr;
     PlacementRules rules{};
     EventBuffer* events = nullptr;
+    core::Scalar tick_duration_seconds = 1.0 / 60.0;  // for converting seconds to ticks (modifier durations)
 };
 [[nodiscard]] std::vector<core::ecs::Entity> apply_commands(core::ecs::World& world,
                                                               const std::vector<Command>& commands,
