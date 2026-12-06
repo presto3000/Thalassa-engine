@@ -606,3 +606,133 @@ TEST_CASE("client spawn: off by default, and a flood cannot exceed the cap", "[n
         CHECK(units_of(w.server->host().match_world(m), a.player_id()).size() == 5);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Client building requests
+// ---------------------------------------------------------------------------
+namespace {
+
+ServerConfig build_config(std::uint32_t cap = 3) {
+    ServerConfig c;
+    auto& b = c.client_buildings;
+    b.enabled = true;
+    b.templates.push_back({1, Command::spawn_obstacle_box({}, 2.0, 2.0, 1).with_health(400.0)});
+    b.templates.push_back({2, Command::spawn_obstacle_circle({}, 1.0, 2).with_health(600.0).with_attack(18.0, 14.0, 1.0)
+                                  .as_ranged(0.3, 30.0)});
+    b.areas.push_back({0, {-30.0, -15.0, -1.0}, {-6.0, 25.0, 1.0}});
+    b.areas.push_back({1, {6.0, -15.0, -1.0}, {30.0, 25.0, 1.0}});
+    b.max_buildings_per_player = cap;
+    b.min_ticks_between_builds = 30;
+    return c;
+}
+
+std::vector<Entity> buildings_of(const sim::SimWorld& world, PlayerId player) {
+    std::vector<Entity> out;
+    world.world().each<sim::components::Obstacle, Owner>(
+        [&](Entity e, const sim::components::Obstacle&, const Owner& o) { if (o.player == player) out.push_back(e); });
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("client building: the server picks footprint and stats; clients converge on a bad network",
+          "[net][server][build]") {
+    World w(41, {.latency_seconds = 0.03, .jitter_seconds = 0.02, .loss_probability = 0.25}, build_config());
+    const MatchId m = w.server->create_match(5);
+    GameClient& a = w.add_client(m);
+    GameClient& b = w.add_client(m);
+    REQUIRE(w.run_until_joined(30.0));
+    (void)b;
+    REQUIRE(a.issue_command(Command::request_building(2, {a.team() == 0 ? -15.0 : 15.0, 5.0, 0.0})));  // join order is not guaranteed on a lossy link
+    w.run(1.0);
+    REQUIRE(w.settle(m));
+
+    INFO("accepted " << w.server->stats().commands_accepted << " rejected " << w.server->stats().commands_rejected << " player " << a.player_id().value() << " team " << a.team());
+    const auto mine = buildings_of(a.confirmed_world(), a.player_id());
+    REQUIRE(mine.size() == 1);
+    const auto& wa = a.confirmed_world().world();
+    CHECK(wa.get<sim::components::Obstacle>(mine[0]).kind == 2);
+    CHECK(wa.get<sim::components::Obstacle>(mine[0]).half_x == 1.0);
+    CHECK(wa.get<Health>(mine[0]).max == 600.0);
+    CHECK(wa.get<sim::components::Team>(mine[0]).id == a.team());
+    CHECK(wa.has<sim::components::CombatStats>(mine[0]));  // a tower
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    const sim::ReplayRecording recording = w.server->export_replay(m);
+    sim::ReplayPlayer player(recording);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("client building: bad requests are rejected and change nothing", "[net][server][build]") {
+    World w(42, {.latency_seconds = 0.01}, build_config(/*cap=*/2));
+    const MatchId m = w.server->create_match(5);
+    GameClient& a = w.add_client(m);  // player 1, team 0: may build in x in [-30,-6]
+    REQUIRE(w.run_until_joined());
+    auto count = [&] { return buildings_of(w.server->host().match_world(m), a.player_id()).size(); };
+    auto try_build = [&](const Command& c) {
+        REQUIRE(a.issue_command(c));
+        w.run(0.7);  // longer than the rate limit
+    };
+
+    try_build(Command::request_building(99, {-15.0, 5.0, 0.0}));  // unknown template
+    try_build(Command::request_building(0, {-15.0, 5.0, 0.0}));   // "custom"
+    try_build(Command::request_building(1, {15.0, 5.0, 0.0}));    // enemy area
+    try_build(Command::request_building(1, {-15.0, 90.0, 0.0}));  // outside
+    CHECK(count() == 0);
+    CHECK(w.server->stats().commands_rejected == 4);
+
+    // A cheating request: its own footprint/health/owner are ignored.
+    Command cheat = Command::request_building(1, {-15.0, 5.0, 0.0});
+    cheat.radius = 0.01; cheat.max_health = 1.0e6; cheat.owner = PlayerId{2}; cheat.team = 1;
+    try_build(cheat);
+    REQUIRE(count() == 1);
+    const Entity first = buildings_of(w.server->host().match_world(m), a.player_id()).front();
+    CHECK(w.server->host().match_world(m).world().get<Health>(first).max == 400.0);
+    CHECK(w.server->host().match_world(m).world().get<sim::components::Obstacle>(first).half_x == 2.0);
+
+    // The same spot again: refused by the placement rules.
+    const auto rejected_before = w.server->stats().commands_rejected;
+    try_build(Command::request_building(1, {-15.0, 5.0, 0.0}));
+    CHECK(count() == 1);
+    CHECK(w.server->stats().commands_rejected == rejected_before + 1);
+
+    // Rate limit: two requests at once, one counts; then the cap of 2 holds.
+    REQUIRE(a.issue_command(Command::request_building(1, {-25.0, 5.0, 0.0})));
+    REQUIRE(a.issue_command(Command::request_building(1, {-25.0, 12.0, 0.0})));
+    w.run(0.7);
+    CHECK(count() == 2);
+    try_build(Command::request_building(1, {-25.0, 18.0, 0.0}));
+    CHECK(count() == 2);
+
+    REQUIRE(w.settle(m));
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+}
+
+TEST_CASE("client building: off by default; buildings do not eat the unit cap", "[net][server][build]") {
+    {
+        World w(43, {.latency_seconds = 0.01});
+        const MatchId m = w.server->create_match(5);
+        GameClient& a = w.add_client(m);
+        REQUIRE(w.run_until_joined());
+        REQUIRE(a.issue_command(Command::request_building(1, {-15.0, 5.0, 0.0})));
+        w.run(0.5);
+        CHECK(buildings_of(w.server->host().match_world(m), a.player_id()).empty());
+        CHECK(w.server->stats().commands_rejected == 1);
+    }
+    {
+        ServerConfig cfg = build_config();
+        cfg.client_spawns = spawn_config(/*cap=*/1).client_spawns;
+        World w(44, {.latency_seconds = 0.01}, cfg);
+        const MatchId m = w.server->create_match(5);
+        GameClient& a = w.add_client(m);
+        REQUIRE(w.run_until_joined());
+        REQUIRE(a.issue_command(Command::request_building(1, {-15.0, 5.0, 0.0})));
+        w.run(0.7);
+        REQUIRE(a.issue_command(Command::request_spawn(1, {-12.0, 2.0, 0.0})));  // cap is 1 unit: still allowed
+        w.run(0.5);
+        CHECK(units_of(w.server->host().match_world(m), a.player_id()).size() == 2);  // units_of counts any Owner
+        CHECK(buildings_of(w.server->host().match_world(m), a.player_id()).size() == 1);
+    }
+}

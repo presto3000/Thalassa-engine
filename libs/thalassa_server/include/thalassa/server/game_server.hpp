@@ -69,12 +69,35 @@ struct ClientSpawnPolicy {
     std::uint32_t min_ticks_between_spawns = 10;  // per player (10 ticks = 6 spawns/second at 60 Hz)
 };
 
+// A building a client may ask for. `stats` is a complete SpawnObstacle/PlaceBuilding command: footprint
+// (radius / half_y), health (with_health), optional attack (with_attack, as_ranged ...). Its position, owner,
+// team and unit_type are replaced per request; `id` becomes the Obstacle::kind of the building, so
+// presentation can tell which building it is.
+struct BuildingTemplate {
+    std::uint32_t id = 0;  // what clients put in Command::unit_type (must be non-zero)
+    sim::Command stats;
+};
+
+// Like ClientSpawnPolicy: clients only name a template and a center. The server refuses unknown templates,
+// centers outside the sender's team build area, requests faster than min_ticks_between_builds, requests
+// beyond max_buildings_per_player (standing + still queued), and placements the rules refuse right now
+// (sim::check_placement; the simulation checks again when the command actually runs).
+struct ClientBuildPolicy {
+    bool enabled = false;
+    std::vector<BuildingTemplate> templates;
+    // Same meaning as ClientSpawnPolicy::areas, for the footprint CENTER; empty = anywhere.
+    std::vector<SpawnArea> areas;
+    std::uint32_t max_buildings_per_player = 10;
+    std::uint32_t min_ticks_between_builds = 30;
+};
+
 struct ServerConfig {
     double tick_duration_seconds = 1.0 / 60.0;  // must equal SimWorld's tick duration (1/60)
     std::uint32_t batch_interval_ticks = 3;     // how often "up to tick N is final" is sent when idle
     std::size_t max_clients = 64;
     std::uint32_t max_command_lead_ticks = 120;  // furthest future tick a client may target
     ClientSpawnPolicy client_spawns;
+    ClientBuildPolicy client_buildings;
     double join_timeout_seconds = 5.0;  // peers that never complete a Hello are dropped
     std::uint32_t max_catchup_ticks = 8;  // ticks run per update() at most (avoids a spiral after a stall)
     net::ChannelConfig channel;
@@ -143,6 +166,8 @@ private:
         bool leaving = false;
         bool has_spawned = false;
         std::uint64_t last_spawn_tick = 0;  // match tick of the last accepted spawn request
+        bool has_built = false;
+        std::uint64_t last_build_tick = 0;  // match tick of the last accepted building request
     };
 
     void receive_datagrams(double now);
@@ -151,6 +176,7 @@ private:
     void handle_client_command(Client& client, const net::ClientCommandMsg& msg);
     [[nodiscard]] bool validate_and_stamp(Client& client, const MatchState& match, sim::Command& command);
     [[nodiscard]] bool validate_spawn_request(Client& client, const MatchState& match, sim::Command& command);
+    [[nodiscard]] bool validate_building_request(Client& client, const MatchState& match, sim::Command& command);
     void step_matches();
     void flush_batches(Client& client);
     void prune_clients(double now);

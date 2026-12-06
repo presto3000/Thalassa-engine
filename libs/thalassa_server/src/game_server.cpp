@@ -183,7 +183,10 @@ bool GameServer::validate_spawn_request(Client& client, const MatchState& match,
     // Cap: units alive now + spawns accepted but not yet executed.
     std::uint32_t count = 0;
     host_.match_world(client.match).world().each<sim::components::Owner>(
-        [&](core::ecs::Entity, const sim::components::Owner& o) { if (o.player == client.player) ++count; });
+        [&](core::ecs::Entity e, const sim::components::Owner& o) {
+            // Buildings have an Owner too but count against their own cap.
+            if (o.player == client.player && !host_.match_world(client.match).world().has<sim::components::Obstacle>(e)) ++count;
+        });
     for (const auto& [tick, queued] : match.scheduled) {
         (void)tick;
         if (queued.type == sim::Command::Type::SpawnUnit && queued.owner == client.player) ++count;
@@ -203,6 +206,67 @@ bool GameServer::validate_spawn_request(Client& client, const MatchState& match,
     return true;
 }
 
+bool GameServer::validate_building_request(Client& client, const MatchState& match, sim::Command& command) {
+    const ClientBuildPolicy& policy = config_.client_buildings;
+    if (!policy.enabled) return false;
+
+    const BuildingTemplate* building = nullptr;
+    for (const BuildingTemplate& t : policy.templates) {
+        if (t.id != 0 && t.id == command.unit_type) { building = &t; break; }
+    }
+    if (building == nullptr) return false;
+
+    const core::math::Vec3 p = command.position;
+    if (!(std::abs(p.x) <= 1.0e5) || !(std::abs(p.y) <= 1.0e5) || !(std::abs(p.z) <= 1.0e5)) return false;  // also NaN
+    if (!policy.areas.empty()) {
+        bool inside = false;
+        for (const SpawnArea& a : policy.areas) {
+            if (a.team == client.team && p.x >= a.min.x && p.x <= a.max.x && p.y >= a.min.y && p.y <= a.max.y &&
+                p.z >= a.min.z && p.z <= a.max.z) {
+                inside = true;
+                break;
+            }
+        }
+        if (!inside) return false;
+    }
+
+    const std::uint64_t now_tick = core::to_u64(host_.match_tick(client.match));
+    if (client.has_built && now_tick < client.last_build_tick + policy.min_ticks_between_builds) return false;
+
+    const sim::SimWorld& world = host_.match_world(client.match);
+    std::uint32_t count = 0;
+    world.world().each<sim::components::Owner, sim::components::Obstacle>(
+        [&](core::ecs::Entity, const sim::components::Owner& o, const sim::components::Obstacle&) {
+            if (o.player == client.player) ++count;
+        });
+    for (const auto& [tick, queued] : match.scheduled) {
+        (void)tick;
+        if (queued.type == sim::Command::Type::PlaceBuilding && queued.owner == client.player) ++count;
+    }
+    if (count >= policy.max_buildings_per_player) return false;
+
+    // Everything but the center comes from the template.
+    sim::Command stamped = building->stats;
+    stamped.type = sim::Command::Type::PlaceBuilding;
+    stamped.position = p;
+    stamped.owner = client.player;
+    stamped.team = client.team;
+    stamped.unit_type = building->id;
+    if (!(stamped.radius > 0.0)) return false;  // a misconfigured template must not create a zero-size building
+
+    // Cheap early refusal against the world as it is now; the simulation decides for real when the command runs.
+    sim::components::Obstacle footprint;
+    footprint.half_x = stamped.radius;
+    footprint.half_y = stamped.half_y > 0.0 ? stamped.half_y : stamped.radius;
+    footprint.shape = stamped.half_y > 0.0 ? sim::components::Obstacle::kBox : sim::components::Obstacle::kCircle;
+    if (world.check_placement(p, footprint) != sim::PlacementResult::Ok) return false;
+
+    command = stamped;
+    client.has_built = true;
+    client.last_build_tick = now_tick;
+    return true;
+}
+
 bool GameServer::validate_and_stamp(Client& client, const MatchState& match, sim::Command& command) {
     switch (command.type) {
         case sim::Command::Type::SpawnUnit:
@@ -219,7 +283,7 @@ bool GameServer::validate_and_stamp(Client& client, const MatchState& match, sim
         case sim::Command::Type::RemoveObstacle:
             return false;  // server-issued only
         case sim::Command::Type::PlaceBuilding:
-            return false;  // client-requested buildings arrive with a server-side catalog (step 5b-2b)
+            return validate_building_request(client, match, command);
         case sim::Command::Type::AttackTarget: {
             const auto& world = host_.match_world(client.match).world();
             if (!world.is_alive(command.entity) || !world.is_alive(command.target)) return false;

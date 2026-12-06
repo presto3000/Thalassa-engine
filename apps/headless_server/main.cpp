@@ -17,7 +17,7 @@
 //
 // --nav-file loads a serialized NavMap (NavMap::serialize bytes); clients must hold the same map.
 //
-// --client-spawns lets players spawn footmen/archers/scouts on their side of the arena.
+// --client-spawns lets players spawn footmen/archers/scouts (keys 1-3) and build houses/towers (keys 4-5) on their side of the arena.
 //
 // Clients connect to <host>:<port> and join the printed match id.
 

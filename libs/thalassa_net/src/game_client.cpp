@@ -139,7 +139,10 @@ std::optional<core::SimTick> GameClient::issue_command(const sim::Command& comma
     // A spawn is NOT predicted: the new entity's id is assigned by the server's world, and
     // guessing it would let later orders on the guess hit a different unit. The unit simply
     // appears once the server's record reaches the spawn tick (about one round trip).
-    if (command.type != sim::Command::Type::SpawnUnit) prediction_->issue_command(target, command);
+    // Requests the server must complete (stats, footprint, owner) are not predicted.
+    if (command.type != sim::Command::Type::SpawnUnit && command.type != sim::Command::Type::PlaceBuilding) {
+        prediction_->issue_command(target, command);
+    }
     return target;
 }
 

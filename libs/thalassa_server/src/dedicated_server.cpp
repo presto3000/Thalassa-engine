@@ -44,6 +44,22 @@ void configure_client_spawns(ServerConfig& server, std::uint32_t players) {
     }
     p.max_units_per_player = 12;
     p.min_ticks_between_spawns = 10;
+
+    // Buildings (keys 4 / 5 in the Unreal net controller): 1 = house, 2 = arrow tower.
+    ClientBuildPolicy& b = server.client_buildings;
+    b.enabled = true;
+    b.templates.push_back({1, sim::Command::spawn_obstacle_box({}, 2.0, 2.0, 1).with_health(400.0)});
+    b.templates.push_back({2, sim::Command::spawn_obstacle_circle({}, 1.0, 2)
+                                  .with_health(600.0)
+                                  .with_attack(18.0, 14.0, 1.0)
+                                  .as_ranged(0.3, 30.0)});
+    for (std::uint32_t team = 0; team < players; ++team) {
+        const bool left = team % 2 == 0;
+        b.areas.push_back({static_cast<std::int32_t>(team),
+                           {left ? -30.0 : 6.0, -15.0, -1.0}, {left ? -6.0 : 30.0, 25.0, 1.0}});
+    }
+    b.max_buildings_per_player = 8;
+    b.min_ticks_between_builds = 30;
 }
 
 }  // namespace

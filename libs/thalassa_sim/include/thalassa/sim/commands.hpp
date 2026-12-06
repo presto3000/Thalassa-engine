@@ -184,6 +184,16 @@ struct Command {
         return c;
     }
 
+    // A client's building REQUEST: only the building type (a server template id, 0 is never valid) and the
+    // footprint center matter; the server fills in owner, team, footprint, health and attack stats.
+    [[nodiscard]] static Command request_building(std::uint32_t requested_building_type, core::math::Vec3 center) {
+        Command c;
+        c.type = Type::PlaceBuilding;
+        c.position = center;
+        c.unit_type = requested_building_type;
+        return c;
+    }
+
     // Chainable: Command::spawn_unit(...).as_melee(0.3) / .as_ranged(0.25, 30.0)
     [[nodiscard]] Command as_melee(core::Scalar windup_seconds) const {
         Command c = *this;
