@@ -128,13 +128,16 @@ public:
 
         systems::combat_system(ecs_world_, spatial_index_, dt, &events_);
         systems::projectile_collision_system(ecs_world_, spatial_index_, dt, &events_);
-        systems::death_system(ecs_world_, &events_);
+        kills_.clear();
+        systems::death_system(ecs_world_, &events_, &kills_);
 
         ++ticks_simulated_;
     }
 
     [[nodiscard]] core::ecs::World& world() noexcept { return ecs_world_; }
     [[nodiscard]] const core::ecs::World& world() const noexcept { return ecs_world_; }
+    // Kills settled by the last tick (credited deaths, in death order). Rebuilt every tick; not state.
+    [[nodiscard]] const std::vector<Kill>& last_tick_kills() const noexcept { return kills_; }
     [[nodiscard]] core::Rng& rng() noexcept { return rng_; }
     [[nodiscard]] const core::Rng& rng() const noexcept { return rng_; }
     [[nodiscard]] std::uint64_t ticks_simulated() const noexcept { return ticks_simulated_; }
@@ -172,6 +175,7 @@ private:
     core::Rng rng_;
     SpatialIndex spatial_index_;
     EventBuffer events_;
+    std::vector<Kill> kills_;
     PlacementRules placement_rules_{};
     std::uint64_t ticks_simulated_ = 0;
     core::Scalar tick_duration_seconds_ = 1.0 / 60.0;

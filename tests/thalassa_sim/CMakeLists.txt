@@ -6,6 +6,7 @@ add_executable(thalassa_sim_tests
     command_tests.cpp
     replay_recording_tests.cpp
     attack_profile_tests.cpp
+    kill_credit_tests.cpp
     nav_tests.cpp
     nav_movement_tests.cpp
     nav_debug_tests.cpp

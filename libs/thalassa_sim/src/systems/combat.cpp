@@ -59,6 +59,25 @@ struct PendingMelee {
 
 }  // namespace
 
+namespace {
+// Remembers who is hurting `victim` (last writer wins). `attacker` may already be gone by the time this runs.
+void credit_damage(World& world, Entity victim, Entity attacker, std::int32_t team, std::uint32_t player) {
+    components::LastAttacker record;
+    record.attacker = attacker;
+    record.team = team;
+    record.player = player;
+    if (world.has<components::LastAttacker>(victim)) {
+        world.get<components::LastAttacker>(victim) = record;
+    } else {
+        world.emplace<components::LastAttacker>(victim, record);
+    }
+}
+std::uint32_t player_of(World& world, Entity e) {
+    return world.is_alive(e) && world.has<components::Owner>(e) ? world.get<components::Owner>(e).player.value()
+                                                                 : 0xFFFFFFFFu;
+}
+}  // namespace
+
 void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar dt_seconds, EventBuffer* events) {
     std::vector<PendingProjectile> pending;
     std::vector<PendingMelee> pending_melee;
@@ -72,7 +91,8 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         if (world.has<components::Chase>(self)) {
             const Entity wanted = world.get<components::Chase>(self).target;
             if (world.is_alive(wanted) && world.has<Team>(wanted) && world.has<Health>(wanted) &&
-                world.has<Position>(wanted) && world.get<Team>(wanted).id != team.id &&
+                world.has<Position>(wanted) &&
+                (world.get<Team>(wanted).id != team.id || is_deniable(world, wanted)) &&
                 world.get<Health>(wanted).current > 0.0 &&
                 attack_distance(world, wanted, pos.value) <= stats.attack_range) {
                 return wanted;
@@ -210,6 +230,10 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
             continue;
         }
         health.current -= m.damage;
+        if (world.is_alive(m.source)) {
+            credit_damage(world, m.target, m.source,
+                          world.has<Team>(m.source) ? world.get<Team>(m.source).id : -1, player_of(world, m.source));
+        }
         if (events != nullptr) {
             events->emit(SimEvent{SimEvent::Type::MeleeHit, 0, m.source, m.target, Entity{},
                                   world.get<Position>(m.target).value, m.damage});
@@ -223,7 +247,8 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         const Entity projectile = world.create_entity();
         world.emplace<Position>(projectile, Position{p.origin});
         world.emplace<Velocity>(projectile, Velocity{p.direction * p.speed});
-        world.emplace<Projectile>(projectile, Projectile::make(p.damage, p.owner_team, kProjectileTtlSeconds));
+        world.emplace<Projectile>(projectile, Projectile::make(p.damage, p.owner_team, kProjectileTtlSeconds, p.source, p.target,
+                                                                       player_of(world, p.source)));
         if (events != nullptr) {
             events->emit(SimEvent{SimEvent::Type::ProjectileLaunched, 0, p.source, p.target, projectile, p.origin,
                                   p.damage});
@@ -248,8 +273,8 @@ void projectile_collision_system(World& world, const SpatialIndex& spatial_index
                 if (!world.has<Team>(candidate) || !world.has<Health>(candidate)) {
                     continue;
                 }
-                if (world.get<Team>(candidate).id == projectile.owner_team) {
-                    continue;
+                if (world.get<Team>(candidate).id == projectile.owner_team && candidate != projectile.target) {
+                    continue;  // friendly, unless this shot was aimed at it (a deny)
                 }
                 if (world.get<Health>(candidate).current <= 0.0) {
                     continue;
@@ -260,6 +285,7 @@ void projectile_collision_system(World& world, const SpatialIndex& spatial_index
 
             if (hit.is_valid()) {
                 world.get<Health>(hit).current -= projectile.damage;
+                credit_damage(world, hit, projectile.source, projectile.owner_team, projectile.owner_player);
                 if (events != nullptr) {
                     events->emit(SimEvent{SimEvent::Type::ProjectileHit, 0, Entity{}, hit, e, pos.value,
                                           projectile.damage});
@@ -279,7 +305,7 @@ void projectile_collision_system(World& world, const SpatialIndex& spatial_index
     }
 }
 
-void death_system(World& world, EventBuffer* events) {
+void death_system(World& world, EventBuffer* events, std::vector<Kill>* kills) {
     std::vector<Entity> to_destroy;
 
     // Collected first, destroyed after: each<Health> (a single-component
@@ -295,10 +321,23 @@ void death_system(World& world, EventBuffer* events) {
     });
 
     for (const Entity e : to_destroy) {
-        if (events != nullptr) {
-            const Vec3 where = world.has<Position>(e) ? world.get<Position>(e).value : Vec3{0.0, 0.0, 0.0};
-            events->emit(SimEvent{SimEvent::Type::UnitDied, 0, Entity{}, e, Entity{}, where, 0.0});
+        const Vec3 where = world.has<Position>(e) ? world.get<Position>(e).value : Vec3{0.0, 0.0, 0.0};
+        Kill kill;
+        kill.victim = e;
+        kill.victim_team = world.has<Team>(e) ? world.get<Team>(e).id : -1;
+        kill.position = where;
+        if (world.has<components::LastAttacker>(e)) {
+            const components::LastAttacker& last = world.get<components::LastAttacker>(e);
+            kill.killer = last.attacker;
+            kill.killer_team = last.team;
+            kill.killer_player = core::PlayerId{last.player};
+            kill.denied = kill.victim_team >= 0 && last.team == kill.victim_team;
         }
+        if (events != nullptr) {
+            events->emit(SimEvent{SimEvent::Type::UnitDied, 0, kill.killer, e, Entity{}, where,
+                                  kill.denied ? 1.0 : 0.0});
+        }
+        if (kills != nullptr && kill.killer.is_valid()) kills->push_back(kill);
         world.destroy_entity(e);
     }
 }

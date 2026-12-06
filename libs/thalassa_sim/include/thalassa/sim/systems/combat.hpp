@@ -2,7 +2,10 @@
 
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/core/types.hpp"
+#include <vector>
+
 #include "thalassa/sim/events.hpp"
+#include "thalassa/sim/kills.hpp"
 #include "thalassa/sim/spatial_index.hpp"
 
 // Combat systems for Milestone 2. Run in this fixed order, after movement
@@ -43,6 +46,8 @@ void combat_system(core::ecs::World& world, const SpatialIndex& spatial_index, c
                    EventBuffer* events = nullptr);
 void projectile_collision_system(core::ecs::World& world, const SpatialIndex& spatial_index, core::Scalar dt_seconds,
                                  EventBuffer* events = nullptr);
-void death_system(core::ecs::World& world, EventBuffer* events = nullptr);
+// Removes everything at 0 HP. If `kills` is given, appends one Kill per death that was credited to somebody
+// (see kills.hpp), in a deterministic order, for the economy to settle.
+void death_system(core::ecs::World& world, EventBuffer* events = nullptr, std::vector<Kill>* kills = nullptr);
 
 }  // namespace thalassa::sim::systems

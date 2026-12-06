@@ -180,6 +180,7 @@ TEST_CASE("nav debug: chase links are reported", "[nav][debug][chase]") {
     const auto a = spawn(w, {10.0, 10.0, 0.0});
     const auto b = spawn(w, {40.0, 10.0, 0.0});
     w.world().emplace<sim::components::CombatStats>(a, sim::components::CombatStats{10.0, 3.0, 1.0, 0.0});
+    w.world().get<sim::components::Team>(b).id = 1;  // an enemy (a healthy ally can not be chased, see kills.hpp)
     CHECK(collect_chases(w).empty());
     w.tick(SimTick{0}, {Command::attack_target(a, b, 6.0)});
     const auto links = collect_chases(w);
