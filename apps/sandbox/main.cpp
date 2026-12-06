@@ -12,12 +12,13 @@
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/sim_world.hpp"
 
-// Sandbox: a
+// Sandbox: not part of the Milestone 0/1/2 deliverables themselves, but a
 // determinism smoke test that exercises thalassa_core's ECS/Rng/math and
 // thalassa_sim's movement + combat systems together end-to-end.
 // Fast-forward (non-real-time) so it's fast to run twice and diff. See
 // tests/thalassa_sim/movement_tests.cpp and combat_tests.cpp/command_tests.cpp
-// for the versions of this pinned down as automated tests
+// for the versions of this pinned down as automated tests; this file is
+// for interactive/manual exploration and a human-readable summary.
 
 using thalassa::sim::components::Destination;
 using thalassa::sim::components::Health;
@@ -81,7 +82,7 @@ struct BattleResult {
 // a shared midline a few units apart — close enough to stay in weapon
 // range once they arrive, rather than crossing all the way to the other
 // side's start line and separating again) and replays it against a fresh
-// SimWorld(seed) — i.e. this *is* "full replay of a fight
+// SimWorld(seed) — i.e. this *is* the Milestone 2 "full replay of a fight
 // from recorded commands" deliverable, run twice to prove it's
 // bit-identical both times.
 BattleResult run_battle_from_commands(std::uint64_t seed, int total_ticks) {
@@ -156,7 +157,7 @@ struct NetworkingDemoResult {
     bool reconciliation_exact = false;
 };
 
-// Demonstrates deliverables together: MatchHost hosting
+// Demonstrates the Milestone 3 deliverables together: MatchHost hosting
 // two independent matches on one server "process," and a PredictedClient
 // predicting one match ahead of confirmation, mispredicting a remote
 // player's surprise move order, then reconciling to an exact match with
@@ -245,7 +246,7 @@ NetworkingDemoResult run_networking_demo() {
 
 int main() {
     thalassa::core::log::set_min_level(thalassa::core::log::Level::Info);
-    THALASSA_LOG_INFO("Thalassa sandbox: movement + spatial-index determinism smoke test (1)");
+    THALASSA_LOG_INFO("Thalassa sandbox: movement + spatial-index determinism smoke test (Milestone 1)");
 
     constexpr std::uint64_t kSeed = 42;
     constexpr std::uint32_t kEntityCount = 5000;
@@ -268,7 +269,7 @@ int main() {
                        kEntityCount, kTicks);
 
     THALASSA_LOG_INFO("");
-    THALASSA_LOG_INFO("Thalassa sandbox: full fight replayed from a recorded CommandLog (2)");
+    THALASSA_LOG_INFO("Thalassa sandbox: full fight replayed from a recorded CommandLog (Milestone 2)");
 
     constexpr int kBattleTicks = 350;
     const BattleResult battle_a = run_battle_from_commands(kSeed, kBattleTicks);
@@ -288,7 +289,7 @@ int main() {
                        "produced bit-identical outcomes.");
 
     THALASSA_LOG_INFO("");
-    THALASSA_LOG_INFO("Thalassa sandbox: multi-match hosting + client prediction/reconciliation (3)");
+    THALASSA_LOG_INFO("Thalassa sandbox: multi-match hosting + client prediction/reconciliation (Milestone 3)");
 
     const NetworkingDemoResult net_result = run_networking_demo();
     THALASSA_LOG_INFO("MatchHost: 2 independent matches hosted in one process (units alive: {} and {})",

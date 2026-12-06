@@ -20,5 +20,6 @@ target_compile_features(thalassa_bridge PUBLIC cxx_std_20)
 thalassa_set_warnings(thalassa_bridge)
 thalassa_apply_deterministic_fp(thalassa_bridge)
 
-# thalassa_bridge must stay free of Unreal Engine headers/types — it's the part of the UE5
+# thalassa_bridge must stay free of Unreal Engine headers/types (see
+# docs/milestone4_ue5_integration_design.md) — it's the part of the UE5
 # integration this repo's own toolchain can actually build and test.

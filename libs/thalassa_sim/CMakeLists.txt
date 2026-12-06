@@ -5,6 +5,7 @@ add_library(thalassa_sim STATIC
     src/systems/crowd.cpp
     src/systems/chase.cpp
     src/group_move.cpp
+    src/placement.cpp
     src/nav/nav_grid.cpp
     src/nav/pathfinder.cpp
     src/nav/nav_map.cpp

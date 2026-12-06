@@ -8,7 +8,41 @@ namespace thalassa::sim {
 using core::ecs::Entity;
 using core::ecs::World;
 
-std::vector<Entity> apply_commands(World& world, const std::vector<Command>& commands) {
+namespace {
+// Creates the entity for a SpawnObstacle / accepted PlaceBuilding: footprint, and (max_health > 0)
+// Owner/Team/Health, and (attack stats) the combat components of a tower.
+Entity create_obstacle(World& world, const Command& cmd) {
+    const Entity e = world.create_entity();
+                world.emplace<components::Position>(e, components::Position{cmd.position});
+                components::Obstacle ob;
+                ob.half_x = cmd.radius;
+                ob.half_y = cmd.half_y > 0.0 ? cmd.half_y : cmd.radius;
+                ob.shape = cmd.half_y > 0.0 ? components::Obstacle::kBox : components::Obstacle::kCircle;
+                ob.kind = cmd.unit_type;
+                world.emplace<components::Obstacle>(e, ob);
+                if (cmd.max_health > 0.0) {
+                    world.emplace<components::Owner>(e, components::Owner{cmd.owner});
+                    world.emplace<components::Team>(e, components::Team{cmd.team});
+                    world.emplace<components::Health>(e, components::Health{cmd.max_health, cmd.max_health});
+                    if (cmd.attack_range > 0.0 && cmd.attack_damage > 0.0) {
+                        world.emplace<components::CombatStats>(
+                            e, components::CombatStats{cmd.attack_damage, cmd.attack_range, cmd.attack_cooldown_seconds, 0.0});
+                        if (cmd.attack_kind != Command::kNoProfile) {
+                            components::AttackProfile profile;
+                            profile.kind = cmd.attack_kind;
+                            profile.windup_seconds = cmd.attack_windup_seconds;
+                            profile.projectile_speed = cmd.projectile_speed;
+                            world.emplace<components::AttackProfile>(e, profile);
+                            world.emplace<components::AttackState>(e, components::AttackState{});
+                        }
+                    }
+                }
+                    return e;
+}
+}  // namespace
+
+std::vector<Entity> apply_commands(World& world, const std::vector<Command>& commands,
+                                    const CommandContext* context) {
     std::vector<Entity> spawned;
 
     for (const Command& cmd : commands) {
@@ -54,32 +88,31 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
             }
             case Command::Type::SpawnObstacle: {
                 if (!(cmd.radius > 0.0)) break;  // a footprint needs a size
-                const Entity e = world.create_entity();
-                world.emplace<components::Position>(e, components::Position{cmd.position});
-                components::Obstacle ob;
-                ob.half_x = cmd.radius;
-                ob.half_y = cmd.half_y > 0.0 ? cmd.half_y : cmd.radius;
-                ob.shape = cmd.half_y > 0.0 ? components::Obstacle::kBox : components::Obstacle::kCircle;
-                ob.kind = cmd.unit_type;
-                world.emplace<components::Obstacle>(e, ob);
-                if (cmd.max_health > 0.0) {
-                    world.emplace<components::Owner>(e, components::Owner{cmd.owner});
-                    world.emplace<components::Team>(e, components::Team{cmd.team});
-                    world.emplace<components::Health>(e, components::Health{cmd.max_health, cmd.max_health});
-                    if (cmd.attack_range > 0.0 && cmd.attack_damage > 0.0) {
-                        world.emplace<components::CombatStats>(
-                            e, components::CombatStats{cmd.attack_damage, cmd.attack_range, cmd.attack_cooldown_seconds, 0.0});
-                        if (cmd.attack_kind != Command::kNoProfile) {
-                            components::AttackProfile profile;
-                            profile.kind = cmd.attack_kind;
-                            profile.windup_seconds = cmd.attack_windup_seconds;
-                            profile.projectile_speed = cmd.projectile_speed;
-                            world.emplace<components::AttackProfile>(e, profile);
-                            world.emplace<components::AttackState>(e, components::AttackState{});
-                        }
+                spawned.push_back(create_obstacle(world, cmd));
+                break;
+            }
+            case Command::Type::PlaceBuilding: {
+                components::Obstacle footprint;
+                footprint.half_x = cmd.radius;
+                footprint.half_y = cmd.half_y > 0.0 ? cmd.half_y : cmd.radius;
+                footprint.shape = cmd.half_y > 0.0 ? components::Obstacle::kBox : components::Obstacle::kCircle;
+                const nav::NavMap* map = context != nullptr ? context->map : nullptr;
+                const PlacementRules rules = context != nullptr ? context->rules : PlacementRules{};
+                const PlacementResult verdict = check_placement(world, map, cmd.position, footprint, rules);
+                EventBuffer* events = context != nullptr ? context->events : nullptr;
+                if (verdict != PlacementResult::Ok) {
+                    if (events != nullptr) {
+                        events->emit(SimEvent{SimEvent::Type::BuildingRejected, 0, Entity{}, Entity{}, Entity{}, cmd.position,
+                                              static_cast<core::Scalar>(verdict), 0.0});
                     }
+                    break;
                 }
+                const Entity e = create_obstacle(world, cmd);
                 spawned.push_back(e);
+                if (events != nullptr) {
+                    events->emit(SimEvent{SimEvent::Type::BuildingPlaced, 0, Entity{}, e, Entity{}, cmd.position,
+                                          static_cast<core::Scalar>(cmd.unit_type), 0.0});
+                }
                 break;
             }
             case Command::Type::RemoveObstacle: {

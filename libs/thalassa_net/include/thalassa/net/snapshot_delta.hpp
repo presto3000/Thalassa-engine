@@ -5,14 +5,16 @@
 #include "thalassa/net/relevance.hpp"
 #include "thalassa/sim/sim_world.hpp"
 
-// SnapshotDelta: "snapshot system + delta compression"
+// SnapshotDelta: the Milestone 3 "snapshot system + delta compression"
 // deliverable. Encodes the *difference* between two SimWorld states —
 // `baseline` (a state the viewer is already known to have, e.g. from a
 // prior full snapshot or an earlier delta) and `current` (the state to
 // bring them up to date with) — as a much smaller payload than a full
 // snapshot when few entities actually changed, filtered through a
 // RelevanceFilter so only entities the viewer should see are included at
-// all.
+// all. See docs/milestone3_networking_design.md for the format's
+// entity-lifecycle handling (destroyed entities are replicated precisely,
+// not just "components disappeared") and the relevance design.
 //
 // Typical usage: a client receives one full snapshot (thalassa::sim::
 // save_world/load_world) to establish a baseline, then a stream of deltas

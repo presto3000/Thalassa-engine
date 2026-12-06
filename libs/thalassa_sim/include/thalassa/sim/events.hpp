@@ -32,7 +32,10 @@ struct SimEvent {
         MeleeHit,            // melee release: damage applied this tick. source=attacker, target, value=damage
         ProjectileLaunched,  // ranged release: source=attacker, target, projectile=new entity, value=damage
         ProjectileHit,       // projectile reached an enemy. target, projectile, value=damage
-        UnitDied,            // target=entity that is about to be removed (position = where it died)
+        UnitDied,            // target=entity that is about to be removed (position = where it died);
+                             //   source=who landed the killing blow (invalid if nobody), value=1 if it was a deny
+        BuildingPlaced,      // a PlaceBuilding was accepted. target=new entity, position=center, value=Obstacle::kind
+        BuildingRejected,    // a PlaceBuilding was refused. position=requested center, value=PlacementResult code
     };
 
     Type type = Type::AttackStarted;

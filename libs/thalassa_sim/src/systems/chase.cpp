@@ -4,6 +4,8 @@
 
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/footprint.hpp"
+#include "thalassa/sim/kills.hpp"
 #include "thalassa/sim/nav/path_planner.hpp"
 
 namespace thalassa::sim::systems {
@@ -40,7 +42,11 @@ void chase_system(core::ecs::World& world, nav::PathPlanner* planner) {
         const Entity target = chase.target;
         const bool target_ok = world.is_alive(target) && world.has<Position>(target) &&
                                (!world.has<Health>(target) || world.get<Health>(target).current > 0.0);
-        if (!attacker_ok || !target_ok) {
+        // Allies may only be chased to deny them (low health), see kills.hpp.
+        const bool friendly = target_ok && attacker_ok && world.has<components::Team>(e) &&
+                              world.has<components::Team>(target) &&
+                              world.get<components::Team>(e).id == world.get<components::Team>(target).id;
+        if (!attacker_ok || !target_ok || (friendly && !is_deniable(world, target))) {
             world.remove<Chase>(e);
             stop_walking(world, e);
             continue;
@@ -49,7 +55,7 @@ void chase_system(core::ecs::World& world, nav::PathPlanner* planner) {
         const Vec3 me = world.get<Position>(e).value;
         const Vec3 them = world.get<Position>(target).value;
         const core::Scalar reach = world.get<CombatStats>(e).attack_range * kChaseReachFraction;
-        const core::Scalar dist = (them - me).length();
+        const core::Scalar dist = attack_distance(world, target, me);
 
         if (dist <= reach) {
             stop_walking(world, e);

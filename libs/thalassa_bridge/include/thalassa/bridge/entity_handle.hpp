@@ -5,7 +5,8 @@
 #include "thalassa/core/ecs/entity.hpp"
 
 // Packs/unpacks core::ecs::Entity (a 32-bit index + 32-bit generation) to
-// and from a form suitable for a UE5 USTRUCT(BlueprintType) ("FThalassaEntityHandle").
+// and from a form suitable for a UE5 USTRUCT(BlueprintType) — see
+// docs/milestone4_ue5_integration_design.md ("FThalassaEntityHandle").
 // Kept here (not in the UE5 plugin itself) so the pack/unpack round-trip
 // is unit-tested against the real Entity type, rather than only ever
 // exercised inside UE5-specific code this environment can't compile.

@@ -35,7 +35,7 @@ enum class Level : int {
 }
 
 // A sink receives already-formatted lines. Implementations must be
-// thread-safe if logging happens from multiple threads; the
+// thread-safe if logging happens from multiple threads (Milestone 3+); the
 // default sink below uses a mutex internally.
 class Sink {
 public:

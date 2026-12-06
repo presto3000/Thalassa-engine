@@ -38,7 +38,8 @@ public:
 
     // Creates a new entity. Reuses a freed slot's index with an incremented
     // generation if one is available (keeps the dense entity-index space
-    // small and stable, which matters for network delta-encoding, otherwise allocates a new index.
+    // small and stable, which matters for network delta-encoding in
+    // Milestone 3), otherwise allocates a new index.
     [[nodiscard]] Entity create_entity() {
         if (!free_indices_.empty()) {
             const Entity::IndexType index = free_indices_.back();
@@ -252,7 +253,7 @@ public:
     // the two-component overload above: whichever of the three pools is
     // currently smallest drives iteration, and the other two are checked
     // by membership. We hand-write N=1/2/3 rather than a fully generic
-    // variadic
+    // variadic (see docs/ecs_decision.md: "exactly the surface we need").
     template <typename T1, typename T2, typename T3, typename Fn>
     void each(Fn&& fn) {
         auto& p1 = pool<T1>();
@@ -390,9 +391,9 @@ public:
 
         generations_ = reader.read_pod_array<Entity::GenerationType>();
 
-        const std::size_t alive_count = static_cast<std::size_t>(reader.read_u64());
+        const auto alive_count = reader.read_u64();
         alive_.assign(alive_count, false);
-        for (std::size_t i = 0; i < alive_count; ++i) {
+        for (std::uint64_t i = 0; i < alive_count; ++i) {
             alive_[i] = reader.read_pod<std::uint8_t>() != 0;
         }
 

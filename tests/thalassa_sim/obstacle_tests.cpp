@@ -7,6 +7,7 @@
 #include "thalassa/core/serialization/byte_stream.hpp"
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/footprint.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/nav/nav_world.hpp"
 #include "thalassa/sim/replay.hpp"
@@ -302,4 +303,149 @@ TEST_CASE("obstacles: a tower is an obstacle with health and an attack", "[obsta
     CHECK(s.world.world().get<sim::components::Health>(intruder).current < 1000.0);
     CHECK(s.world.world().is_alive(tower));
     CHECK(s.nav().grid(0).blocked(Cell{30, 30}));  // and it still blocks the way
+}
+
+TEST_CASE("footprint: attack distance is measured to the outline, not the center", "[obstacle][combat]") {
+    Scene s(open_map());
+    const Entity circle = s.add_obstacle(Command::spawn_obstacle_circle(at(30.0, 30.0), 2.0));
+    const Entity box = s.add_obstacle(Command::spawn_obstacle_box(at(10.0, 10.0), 3.0, 1.0));
+    const auto& w = s.world.world();
+    CHECK(sim::attack_distance(w, circle, at(36.0, 30.0)) == 4.0);
+    CHECK(sim::attack_distance(w, circle, at(31.0, 30.0)) == 0.0);  // inside
+    CHECK(sim::attack_distance(w, box, at(16.0, 10.0)) == 3.0);     // beside the long side
+    CHECK(sim::attack_distance(w, box, at(10.0, 14.0)) == 3.0);     // beside the short side
+    CHECK(sim::attack_distance(w, box, at(16.0, 15.0)) == 5.0);     // diagonal from the corner (3,4,5)
+    const Entity unit = s.spawn(at(40.0, 40.0));
+    CHECK(sim::attack_distance(w, unit, at(43.0, 44.0)) == 5.0);    // plain units: center distance
+}
+
+TEST_CASE("obstacles: a short-range unit can pull down a big building from its edge", "[obstacle][chase]") {
+    Scene s(open_map({0.5}));
+    // 10x10 building, range 3 << its half size 5: the center is unreachable and out of any swing's reach.
+    const Entity house = s.add_obstacle(
+        Command::spawn_obstacle_box(at(30.0, 30.0), 5.0, 5.0, 2).with_health(100.0, core::PlayerId{}, 9));
+    const Entity unit = s.spawn(at(10.0, 30.0), 0.5);
+    s.tick({Command::attack_target(unit, house, 6.0)});
+    s.run(60 * 15);
+    CHECK_FALSE(s.world.world().is_alive(house));
+    const double x = s.pos(unit).x;
+    CHECK(x < 25.0);  // it never entered the footprint
+    CHECK(x > 15.0);  // and did walk up to it
+    s.tick();
+    CHECK_FALSE(s.nav().grid(0).blocked(Cell{30, 30}));
+}
+
+TEST_CASE("obstacles: attacking a building replays bit-exact", "[obstacle][replay]") {
+    auto run = [](int) {
+        Scene s(open_map({0.5}));
+        const Entity house = s.add_obstacle(
+            Command::spawn_obstacle_box(at(30.0, 30.0), 5.0, 5.0, 2).with_health(100.0, core::PlayerId{}, 9));
+        const Entity a = s.spawn(at(10.0, 30.0), 0.5);
+        const Entity b = s.spawn(at(10.0, 36.0), 0.5);
+        s.tick({Command::attack_target(a, house, 6.0), Command::attack_target(b, house, 6.0)});
+        s.run(60 * 10);
+        return sim::world_checksum(s.world);
+    };
+    CHECK(run(0) == run(1));
+}
+
+namespace {
+std::vector<sim::SimEvent> events_of(Scene& s, sim::SimEvent::Type t) {
+    std::vector<sim::SimEvent> out;
+    for (const auto& e : s.world.drain_events()) { if (e.type == t) out.push_back(e); }
+    return out;
+}
+Obstacle box_footprint(double hx, double hy) {
+    Obstacle o; o.half_x = hx; o.half_y = hy; o.shape = Obstacle::kBox; return o;
+}
+}  // namespace
+
+TEST_CASE("placement: a free spot is accepted and creates the building", "[placement]") {
+    Scene s(open_map());
+    s.world.set_events_enabled(true);
+    s.tick({Command::place_building_box(at(30.0, 30.0), 3.0, 3.0, core::PlayerId{1}, 0, 2).with_health(500.0, core::PlayerId{1}, 0)});
+    CHECK(s.nav().obstacle_count() == 1);
+    CHECK(s.nav().grid(0).blocked(Cell{30, 30}));
+    const auto placed = events_of(s, sim::SimEvent::Type::BuildingPlaced);
+    REQUIRE(placed.size() == 1);
+    CHECK(s.world.world().has<sim::components::Health>(placed[0].target));
+    CHECK(s.world.world().get<sim::components::Owner>(placed[0].target).player == core::PlayerId{1});
+}
+
+TEST_CASE("placement: every rule refuses with its own reason", "[placement]") {
+    NavGrid g2(1.0, 0.0, 0.0, 60, 60);
+    (void)g2.block_rect(10.0, 10.0, 14.0, 14.0);  // a cliff
+    Scene s(NavMap::create(std::move(g2), {0.5}));
+    (void)s.add_obstacle(Command::spawn_obstacle_circle(at(40.0, 40.0), 2.0, 1));  // a tree
+    (void)s.spawn(at(20.0, 20.0), 1.0);                                              // a unit with radius 1
+    const auto fp = box_footprint(2.0, 2.0);
+    using R = sim::PlacementResult;
+    CHECK(s.world.check_placement(at(30.0, 30.0), fp) == R::Ok);
+    CHECK(s.world.check_placement(at(1.0, 30.0), fp) == R::OutOfBounds);
+    CHECK(s.world.check_placement(at(30.0, 59.0), fp) == R::OutOfBounds);
+    CHECK(s.world.check_placement(at(12.0, 12.0), fp) == R::BlockedTerrain);
+    CHECK(s.world.check_placement(at(15.5, 12.0), fp) == R::BlockedTerrain);  // only its edge touches the cliff
+    CHECK(s.world.check_placement(at(40.0, 43.5), fp) == R::OverlapsObstacle);
+    CHECK(s.world.check_placement(at(40.0, 45.0), fp) == R::Ok);
+    CHECK(s.world.check_placement(at(22.5, 20.0), fp) == R::UnitsInTheWay);  // unit radius 1 reaches x=21.5
+    CHECK(s.world.check_placement(at(24.0, 20.0), fp) == R::Ok);
+    CHECK(s.world.check_placement(at(30.0, 30.0), box_footprint(0.0, 1.0)) == R::InvalidFootprint);
+}
+
+TEST_CASE("placement: the minimum gap rule keeps buildings apart", "[placement]") {
+    Scene s(open_map());
+    (void)s.add_obstacle(Command::spawn_obstacle_box(at(30.0, 30.0), 3.0, 3.0));
+    const auto fp = box_footprint(3.0, 3.0);
+    CHECK(s.world.check_placement(at(36.5, 30.0), fp) == sim::PlacementResult::Ok);
+    sim::PlacementRules rules;
+    rules.min_gap = 2.0;
+    s.world.set_placement_rules(rules);
+    CHECK(s.world.check_placement(at(36.5, 30.0), fp) == sim::PlacementResult::OverlapsObstacle);
+    CHECK(s.world.check_placement(at(38.5, 30.0), fp) == sim::PlacementResult::Ok);
+}
+
+TEST_CASE("placement: a refused PlaceBuilding creates nothing and says why", "[placement]") {
+    Scene s(open_map());
+    s.world.set_events_enabled(true);
+    (void)s.spawn(at(30.0, 30.0), 0.5);
+    s.tick({Command::place_building_box(at(30.0, 30.0), 3.0, 3.0, core::PlayerId{1}, 0)});
+    CHECK(s.nav().obstacle_count() == 0);
+    const auto rejected = events_of(s, sim::SimEvent::Type::BuildingRejected);
+    REQUIRE(rejected.size() == 1);
+    CHECK(rejected[0].value == static_cast<double>(sim::PlacementResult::UnitsInTheWay));
+}
+
+TEST_CASE("placement: two requests for the same spot in one tick - the first wins", "[placement]") {
+    Scene s(open_map());
+    s.world.set_events_enabled(true);
+    s.tick({Command::place_building_box(at(30.0, 30.0), 3.0, 3.0, core::PlayerId{1}, 0),
+            Command::place_building_box(at(32.0, 30.0), 3.0, 3.0, core::PlayerId{2}, 1)});
+    CHECK(s.nav().obstacle_count() == 1);
+    int placed = 0;
+    int rejected = 0;
+    for (const auto& e : s.world.drain_events()) {
+        if (e.type == sim::SimEvent::Type::BuildingPlaced) ++placed;
+        if (e.type == sim::SimEvent::Type::BuildingRejected) {
+            ++rejected;
+            CHECK(e.value == static_cast<double>(sim::PlacementResult::OverlapsObstacle));
+        }
+    }
+    CHECK(placed == 1);
+    CHECK(rejected == 1);
+}
+
+TEST_CASE("placement: a recording with accepted and refused buildings plays back bit-exact", "[placement][replay]") {
+    sim::ReplayRecorder rec(5, 1.0 / 60.0, 30);
+    rec.set_nav_map(open_map({0.5}));
+    (void)rec.submit(Command::spawn_unit(at(10.0, 10.0), core::PlayerId{1}, 0, 100.0, 10.0, 3.0, 0.5));
+    rec.step({Command::place_building_box(at(30.0, 30.0), 3.0, 3.0, core::PlayerId{1}, 0)
+                  .with_health(300.0, core::PlayerId{1}, 0)});
+    rec.step({Command::place_building_box(at(31.0, 30.0), 3.0, 3.0, core::PlayerId{1}, 0)});  // refused: overlaps
+    for (int i = 0; i < 120; ++i) rec.step();
+    const sim::ReplayRecording recording = rec.finish();
+    sim::ReplayPlayer player(recording);
+    while (player.step_tick()) {}
+    CHECK_FALSE(player.desynced());
+    CHECK(player.final_checksum_matches());
+    CHECK(player.sim().nav_world()->obstacle_count() == 1);
 }

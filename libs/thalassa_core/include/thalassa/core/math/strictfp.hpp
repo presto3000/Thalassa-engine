@@ -6,9 +6,9 @@
 // state. See docs/floating_point_policy.md for why this exists instead of
 // calling into <cmath> directly from sim code.
 //
-// sqrt (Newton-Raphson) and a polynomial sin/cos
-// (minimax approximation, range-reduced) sufficient for steering/rotation. 
-// These are intentionally simple, single
+// Milestone 0 scope: sqrt (Newton-Raphson) and a polynomial sin/cos
+// (minimax approximation, range-reduced) sufficient for steering/rotation
+// math starting in Milestone 1. These are intentionally simple, single
 // well-defined algorithms (no libm dispatch, no runtime CPU-feature
 // branching) so that the *same* result comes out on every machine we build
 // for. Accuracy is validated in tests/thalassa_core/strictfp_tests.cpp

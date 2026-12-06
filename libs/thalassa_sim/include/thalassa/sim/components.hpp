@@ -93,19 +93,34 @@ struct CombatStats {
 struct Projectile {
     core::Scalar damage = 0.0;
     std::int32_t owner_team = 0;
+    std::uint32_t owner_player = 0xFFFFFFFFu;  // PlayerId value of the shooter (copied: the shooter may die in flight)
     core::Scalar ttl_seconds = 3.0;
-    // Explicit trailing padding is NOT possible here (layout is
-    // {double, int32, <4 pad>, double}); instead construct via make() so
-    // the padding bytes are zeroed.
-    [[nodiscard]] static Projectile make(core::Scalar dmg, std::int32_t team, core::Scalar ttl) noexcept {
+    core::ecs::Entity source{};  // who fired it (kill credit)
+    core::ecs::Entity target{};  // who it was aimed at: the only ALLIED unit it may hit (a deny shot)
+
+    [[nodiscard]] static Projectile make(core::Scalar dmg, std::int32_t team, core::Scalar ttl,
+                                         core::ecs::Entity from = {}, core::ecs::Entity at = {},
+                                         std::uint32_t player = 0xFFFFFFFFu) noexcept {
         Projectile p;
-        std::memset(static_cast<void*>(&p), 0, sizeof p);  // zero implicit padding: raw-byte snapshots/checksums must be deterministic
         p.damage = dmg;
         p.owner_team = team;
         p.ttl_seconds = ttl;
+        p.owner_player = player;
+        p.source = from;
+        p.target = at;
         return p;
     }
 };
+static_assert(sizeof(Projectile) == 8 + 4 + 4 + 8 + 8 + 8, "Projectile must have no implicit padding");
+
+// Who dealt the damage that is (about to be) killing this entity, copied when the damage lands so the credit
+// survives the attacker dying. Absent until the entity has been damaged. See kills.hpp.
+struct LastAttacker {
+    core::ecs::Entity attacker{};
+    std::int32_t team = -1;
+    std::uint32_t player = 0xFFFFFFFFu;  // PlayerId value; 0xFFFFFFFF = none
+};
+static_assert(sizeof(LastAttacker) == 8 + 4 + 4, "LastAttacker must have no implicit padding");
 
 // How a unit's basic attack is delivered. OPTIONAL component: a unit WITHOUT
 // AttackProfile keeps the Milestone 2 behaviour (instantly fires a basic
