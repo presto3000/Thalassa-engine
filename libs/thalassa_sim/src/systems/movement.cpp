@@ -3,6 +3,7 @@
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/nav/path_planner.hpp"
+#include "thalassa/sim/stats.hpp"
 
 namespace thalassa::sim::systems {
 
@@ -20,7 +21,8 @@ namespace {
 void follow_path(World& world, Entity e, Position& pos, Destination& dest, core::Scalar dt_seconds,
                  nav::PathPlanner* planner) {
     Path path = world.get<Path>(e);  // local copy: the pool may change below (replanning)
-    const core::Scalar step = dest.speed * dt_seconds;
+    const core::Scalar speed = dest.speed * speed_scale(world, e);  // slows / hastes (Stats)
+    const core::Scalar step = speed * dt_seconds;
     const Vec3 zero{0.0, 0.0, 0.0};
     if (!(step > 0.0)) {
         world.emplace<Velocity>(e, Velocity{zero});
@@ -52,7 +54,7 @@ void follow_path(World& world, Entity e, Position& pos, Destination& dest, core:
         }
         const Vec3 direction{delta.x / dist, delta.y / dist, delta.z / dist};
         const core::Scalar fraction = budget / step;  // exactly 1.0 when nothing was consumed
-        world.emplace<Velocity>(e, Velocity{direction * (dest.speed * fraction)});
+        world.emplace<Velocity>(e, Velocity{direction * (speed * fraction)});
         world.get<Path>(e) = path;
         return;
     }
@@ -82,7 +84,8 @@ void steering_system(World& world, core::Scalar dt_seconds, nav::PathPlanner* pl
 
         const Vec3 delta = dest.target - pos.value;
         const core::Scalar dist = delta.length();
-        const core::Scalar step = dest.speed * dt_seconds;
+        const core::Scalar speed = dest.speed * speed_scale(world, e);
+        const core::Scalar step = speed * dt_seconds;
 
         // Arrived already, or this tick's travel would reach/pass the
         // target: snap exactly onto it rather than overshooting. See the
@@ -111,7 +114,7 @@ void steering_system(World& world, core::Scalar dt_seconds, nav::PathPlanner* pl
         // to avoid computing length() twice (normalized() would take
         // another sqrt internally).
         const Vec3 direction{delta.x / dist, delta.y / dist, delta.z / dist};
-        const Vec3 desired_velocity = direction * dest.speed;
+        const Vec3 desired_velocity = direction * speed;
         world.emplace<Velocity>(e, Velocity{desired_velocity});
     });
 }

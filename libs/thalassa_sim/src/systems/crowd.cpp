@@ -5,6 +5,7 @@
 #include "thalassa/core/math/strictfp.hpp"
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/stats.hpp"
 
 namespace thalassa::sim::systems {
 
@@ -139,7 +140,7 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
         if (progress.ticks_in_window >= MoveProgress::kWindowTicks) {
             const Vec3 moved_by = now - progress.anchor;
             const Scalar actual = core::math::strictfp::sqrt(moved_by.x * moved_by.x + moved_by.y * moved_by.y);
-            const Scalar expected = dest.speed * dt_seconds * static_cast<Scalar>(MoveProgress::kWindowTicks);
+            const Scalar expected = dest.speed * speed_scale(world, e) * dt_seconds * static_cast<Scalar>(MoveProgress::kWindowTicks);
             const bool stalled = actual < expected * params.min_progress_fraction;
             progress.stalled_windows = stalled ? progress.stalled_windows + 1 : 0;
             progress.anchor = now;

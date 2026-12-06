@@ -6,6 +6,7 @@
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/footprint.hpp"
 #include "thalassa/sim/kills.hpp"
+#include "thalassa/sim/stats.hpp"
 #include "thalassa/sim/nav/path_planner.hpp"
 
 namespace thalassa::sim::systems {
@@ -54,7 +55,7 @@ void chase_system(core::ecs::World& world, nav::PathPlanner* planner) {
 
         const Vec3 me = world.get<Position>(e).value;
         const Vec3 them = world.get<Position>(target).value;
-        const core::Scalar reach = world.get<CombatStats>(e).attack_range * kChaseReachFraction;
+        const core::Scalar reach = get_stats(world, e).attack_range * kChaseReachFraction;
         const core::Scalar dist = attack_distance(world, target, me);
 
         if (dist <= reach) {
