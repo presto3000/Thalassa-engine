@@ -16,6 +16,8 @@
 #include "thalassa/sim/systems/chase.hpp"
 #include "thalassa/sim/systems/combat.hpp"
 #include "thalassa/sim/systems/crowd.hpp"
+#include "thalassa/sim/modifiers.hpp"
+#include "thalassa/sim/stats.hpp"
 #include "thalassa/sim/systems/movement.hpp"
 
 // SimWorld: the deterministic simulation state for one match/instance.
@@ -98,7 +100,13 @@ public:
         context.map = nav_map_.get();
         context.rules = placement_rules_;
         context.events = &events_;
+        context.tick_duration_seconds = tick_duration_seconds_;
         (void)apply_commands(ecs_world_, commands, &context);
+
+        // Effects tick (periodic damage, expiry), then every unit's current stats (base + modifiers) are refreshed,
+        // once per tick, before anything reads them.
+        systems::modifier_system(ecs_world_, builtin_catalog());
+        systems::stats_system(ecs_world_);
 
         // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
         // grids, then repair the routes that the change broke, before new orders are planned.

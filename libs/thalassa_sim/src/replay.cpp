@@ -68,6 +68,10 @@ void save_world(const SimWorld& world, ByteWriter& writer) {
     save_component(world.world().find_pool<components::Obstacle>());
     // Kill-credit slice (snapshot v8):
     save_component(world.world().find_pool<components::LastAttacker>());
+    // Stats slice (snapshot v9): base defenses (Stats itself is derived, never saved).
+    save_component(world.world().find_pool<components::Defense>());
+    // Modifier slice (snapshot v10): active effects, one entity each.
+    save_component(world.world().find_pool<components::Modifier>());
 }
 
 void load_world(SimWorld& world, ByteReader& reader) {
@@ -100,6 +104,8 @@ void load_world(SimWorld& world, ByteReader& reader) {
     world.world().ensure_pool<components::Chase>().deserialize(reader);
     world.world().ensure_pool<components::Obstacle>().deserialize(reader);
     world.world().ensure_pool<components::LastAttacker>().deserialize(reader);
+    world.world().ensure_pool<components::Defense>().deserialize(reader);
+    world.world().ensure_pool<components::Modifier>().deserialize(reader);
 
     world.rng().restore(rng_state, rng_inc);
     world.set_ticks_simulated(ticks);

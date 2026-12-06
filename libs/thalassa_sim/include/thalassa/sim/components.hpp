@@ -20,6 +20,9 @@ namespace thalassa::sim::components {
 // Milestone 1 has no facing-dependent gameplay yet (that arrives with
 // abilities/attacks in Milestone 2); adding Transform's rotation now would
 // be speculative complexity.
+// Dota damage types (see damage.hpp): Physical is reduced by armor, Magical by magic resistance, Pure by nothing.
+enum class DamageType : std::uint32_t { Physical = 0, Magical = 1, Pure = 2 };
+
 struct Position {
     core::math::Vec3 value{0.0, 0.0, 0.0};
 };
@@ -95,23 +98,69 @@ struct Projectile {
     std::int32_t owner_team = 0;
     std::uint32_t owner_player = 0xFFFFFFFFu;  // PlayerId value of the shooter (copied: the shooter may die in flight)
     core::Scalar ttl_seconds = 3.0;
+    std::uint32_t damage_type = 0;  // DamageType
+    std::uint32_t reserved_ = 0;    // explicit padding
     core::ecs::Entity source{};  // who fired it (kill credit)
     core::ecs::Entity target{};  // who it was aimed at: the only ALLIED unit it may hit (a deny shot)
 
     [[nodiscard]] static Projectile make(core::Scalar dmg, std::int32_t team, core::Scalar ttl,
                                          core::ecs::Entity from = {}, core::ecs::Entity at = {},
-                                         std::uint32_t player = 0xFFFFFFFFu) noexcept {
+                                         std::uint32_t player = 0xFFFFFFFFu,
+                                         DamageType type = DamageType::Physical) noexcept {
         Projectile p;
         p.damage = dmg;
         p.owner_team = team;
         p.ttl_seconds = ttl;
         p.owner_player = player;
+        p.damage_type = static_cast<std::uint32_t>(type);
         p.source = from;
         p.target = at;
         return p;
     }
 };
-static_assert(sizeof(Projectile) == 8 + 4 + 4 + 8 + 8 + 8, "Projectile must have no implicit padding");
+static_assert(sizeof(Projectile) == 8 + 4 + 4 + 8 + 4 + 4 + 8 + 8, "Projectile must have no implicit padding");
+
+// BASE defensive stats of a unit (optional: absent = armor 0, magic resistance 0). Armor follows Dota's
+// formula (physical multiplier = 1 - 0.06a / (1 + 0.06|a|), so negative armor amplifies); magic_resist is a
+// fraction (0.25 = 25 % less magical damage, can go negative). What systems actually use is Stats (below).
+struct Defense {
+    core::Scalar armor = 0.0;
+    core::Scalar magic_resist = 0.0;
+};
+static_assert(sizeof(Defense) == 16, "Defense must have no implicit padding");
+
+// DERIVED stats, recomputed from the base components (CombatStats, Defense, and later the unit's modifiers) at
+// the start of every tick by stats_system. NOT saved in snapshots (it is a pure function of saved state), so
+// never write to it; change the base or add a modifier. Systems read it through get_stats() (stats.hpp).
+struct Stats {
+    core::Scalar attack_damage = 0.0;
+    core::Scalar attack_range = 0.0;
+    core::Scalar attack_cooldown_seconds = 0.0;
+    core::Scalar armor = 0.0;
+    core::Scalar magic_resist = 0.0;
+    core::Scalar speed_scale = 1.0;  // multiplies the speed of every move order (slows/hastes; 0 when stunned/rooted)
+    std::uint32_t state_flags = 0;   // StateFlag bits from active modifiers (stunned, rooted, ...), see modifiers.hpp
+    std::uint32_t reserved_ = 0;
+};
+
+// One active effect on a unit (poison, slow, stun, buff ...). Every effect instance is its own entity (no
+// Position, just this), so it is saved in snapshots, ordered deterministically and found by ordinary queries.
+// What the effect DOES comes from the data table entry `def` (ModifierDef in modifiers.hpp); this struct holds
+// only the per-instance state. `source_team` / `source_player` are copied at application so credit for a poison
+// kill survives the caster dying.
+struct Modifier {
+    core::ecs::Entity target{};
+    core::ecs::Entity source{};
+    std::uint32_t def = 0;
+    std::int32_t ticks_left = 0;
+    std::int32_t stacks = 1;
+    std::int32_t pulse_ticks_left = 0;  // ticks until the next periodic effect (0 = the def has none)
+    std::int32_t pulse_interval = 0;    // ticks between periodic effects, in ticks
+    std::int32_t source_team = -1;
+    std::uint32_t source_player = 0xFFFFFFFFu;
+    std::uint32_t reserved_ = 0;
+};
+static_assert(sizeof(Modifier) == 8 + 8 + 4 * 8, "Modifier must have no implicit padding");
 
 // Who dealt the damage that is (about to be) killing this entity, copied when the damage lands so the credit
 // survives the attacker dying. Absent until the entity has been damaged. See kills.hpp.

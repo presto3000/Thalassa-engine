@@ -2,6 +2,9 @@ add_library(thalassa_sim STATIC
     src/sim_world.cpp
     src/systems/movement.cpp
     src/systems/combat.cpp
+    src/stats.cpp
+    src/damage.cpp
+    src/modifiers.cpp
     src/systems/crowd.cpp
     src/systems/chase.cpp
     src/group_move.cpp

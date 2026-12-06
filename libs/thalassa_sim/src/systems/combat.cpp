@@ -5,7 +5,10 @@
 
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/damage.hpp"
 #include "thalassa/sim/footprint.hpp"
+#include "thalassa/sim/modifiers.hpp"
+#include "thalassa/sim/stats.hpp"
 
 namespace thalassa::sim::systems {
 
@@ -46,6 +49,7 @@ struct PendingProjectile {
     core::Scalar speed;
     Entity source;
     Entity target;
+    std::uint32_t owner_player;  // shooter's player, copied at launch
 };
 
 // Melee release: damage is applied after the query loop, in attacker order,
@@ -59,25 +63,6 @@ struct PendingMelee {
 
 }  // namespace
 
-namespace {
-// Remembers who is hurting `victim` (last writer wins). `attacker` may already be gone by the time this runs.
-void credit_damage(World& world, Entity victim, Entity attacker, std::int32_t team, std::uint32_t player) {
-    components::LastAttacker record;
-    record.attacker = attacker;
-    record.team = team;
-    record.player = player;
-    if (world.has<components::LastAttacker>(victim)) {
-        world.get<components::LastAttacker>(victim) = record;
-    } else {
-        world.emplace<components::LastAttacker>(victim, record);
-    }
-}
-std::uint32_t player_of(World& world, Entity e) {
-    return world.is_alive(e) && world.has<components::Owner>(e) ? world.get<components::Owner>(e).player.value()
-                                                                 : 0xFFFFFFFFu;
-}
-}  // namespace
-
 void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar dt_seconds, EventBuffer* events) {
     std::vector<PendingProjectile> pending;
     std::vector<PendingMelee> pending_melee;
@@ -86,7 +71,7 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
     // (fully deterministic even on an exact distance tie — see
     // docs/milestone2_combat_design.md).
     auto find_target = [&world, &spatial_index](Entity self, const Position& pos, const Team& team,
-                                                const CombatStats& stats) {
+                                                const components::Stats& stats) {
         // An explicit attack order wins while its target is in range.
         if (world.has<components::Chase>(self)) {
             const Entity wanted = world.get<components::Chase>(self).target;
@@ -129,23 +114,41 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
     };
 
     world.each<Position, Team, CombatStats>([&](Entity e, Position& pos, Team& team, CombatStats& stats) {
+        const components::Stats eff = get_stats(world, e);  // what the unit currently has (see stats.hpp)
+        const std::uint32_t owner_player =
+            world.has<components::Owner>(e) ? world.get<components::Owner>(e).player.value() : 0xFFFFFFFFu;
         stats.cooldown_remaining_seconds -= dt_seconds;
+        // Stunned or disarmed units can not attack; a swing in progress is interrupted (no cooldown cost).
+        const bool cannot_attack = (eff.state_flags & (kStateStunned | kStateDisarmed)) != 0;
 
         // ---- Windup/release flow (heroes with an AttackProfile) ----------
         if (world.has<AttackProfile>(e) && world.has<AttackState>(e)) {
             const AttackProfile& profile = world.get<AttackProfile>(e);
             AttackState& state = world.get<AttackState>(e);
 
+            if (cannot_attack) {
+                if (state.phase == AttackState::kWindup) {
+                    if (events != nullptr) {
+                        events->emit(SimEvent{SimEvent::Type::AttackCancelled, 0, e, state.target, Entity{}, pos.value, 0.0});
+                    }
+                    state.phase = AttackState::kIdle;
+                    state.target = Entity{};
+                    state.windup_remaining_seconds = 0.0;
+                    stats.cooldown_remaining_seconds = 0.0;
+                }
+                return;
+            }
+
             // Releases the attack at the current tick: melee = deferred
             // direct damage, ranged = deferred projectile.
             auto release = [&]() {
                 const Vec3 target_pos = world.get<Position>(state.target).value;
                 if (profile.kind == AttackProfile::kMelee) {
-                    pending_melee.push_back(PendingMelee{e, state.target, stats.attack_damage});
+                    pending_melee.push_back(PendingMelee{e, state.target, eff.attack_damage});
                 } else {
                     pending.push_back(PendingProjectile{pos.value, (target_pos - pos.value).normalized(),
-                                                        stats.attack_damage, team.id, profile.projectile_speed, e,
-                                                        state.target});
+                                                        eff.attack_damage, team.id, profile.projectile_speed, e,
+                                                        state.target, owner_player});
                 }
                 state.phase = AttackState::kIdle;
                 state.target = Entity{};
@@ -156,7 +159,7 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
                 const bool target_ok =
                     world.is_alive(state.target) && world.has<Health>(state.target) &&
                     world.has<Position>(state.target) && world.get<Health>(state.target).current > 0.0 &&
-                    attack_distance(world, state.target, pos.value) <= stats.attack_range;
+                    attack_distance(world, state.target, pos.value) <= eff.attack_range;
                 if (!target_ok) {
                     if (events != nullptr) {
                         events->emit(SimEvent{SimEvent::Type::AttackCancelled, 0, e, state.target, Entity{}, pos.value, 0.0});
@@ -180,19 +183,19 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
             }
             stats.cooldown_remaining_seconds = 0.0;
 
-            const Entity target = find_target(e, pos, team, stats);
+            const Entity target = find_target(e, pos, team, eff);
             if (!target.is_valid()) {
                 return;
             }
             // Cooldown counts from the START of the attack (like Dota's attack
             // rate), so backswing = cooldown - windup needs no simulation.
-            stats.cooldown_remaining_seconds = stats.attack_cooldown_seconds;
+            stats.cooldown_remaining_seconds = eff.attack_cooldown_seconds;
             state.phase = AttackState::kWindup;
             state.target = target;
             state.windup_remaining_seconds = profile.windup_seconds;
             if (events != nullptr) {
                 events->emit(SimEvent{SimEvent::Type::AttackStarted, 0, e, target, Entity{}, pos.value,
-                                      profile.windup_seconds, stats.attack_cooldown_seconds});
+                                      profile.windup_seconds, eff.attack_cooldown_seconds});
             }
             if (state.windup_remaining_seconds <= 0.0) {
                 release();  // zero windup: release in the same tick
@@ -201,22 +204,25 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         }
 
         // ---- Legacy flow (no AttackProfile): instant basic projectile ----
+        if (cannot_attack) {
+            return;
+        }
         if (stats.cooldown_remaining_seconds > 0.0) {
             return;
         }
         stats.cooldown_remaining_seconds = 0.0;
 
-        const Entity best_target = find_target(e, pos, team, stats);
+        const Entity best_target = find_target(e, pos, team, eff);
         if (!best_target.is_valid()) {
             return;  // no target in range: stay ready to fire next tick, don't reset cooldown
         }
 
-        stats.cooldown_remaining_seconds = stats.attack_cooldown_seconds;
+        stats.cooldown_remaining_seconds = eff.attack_cooldown_seconds;
 
         const Vec3 target_pos = world.get<Position>(best_target).value;
         const Vec3 direction = (target_pos - pos.value).normalized();
         pending.push_back(
-            PendingProjectile{pos.value, direction, stats.attack_damage, team.id, kProjectileSpeed, e, best_target});
+            PendingProjectile{pos.value, direction, eff.attack_damage, team.id, kProjectileSpeed, e, best_target, owner_player});
     });
 
     // Melee damage, in attacker order. A target already at 0 HP (killed by an
@@ -225,18 +231,10 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         if (!world.is_alive(m.target) || !world.has<Health>(m.target)) {
             continue;
         }
-        Health& health = world.get<Health>(m.target);
-        if (health.current <= 0.0) {
-            continue;
-        }
-        health.current -= m.damage;
-        if (world.is_alive(m.source)) {
-            credit_damage(world, m.target, m.source,
-                          world.has<Team>(m.source) ? world.get<Team>(m.source).id : -1, player_of(world, m.source));
-        }
+        const core::Scalar dealt = apply_damage(world, make_damage(world, m.source, m.target, m.damage));
         if (events != nullptr) {
             events->emit(SimEvent{SimEvent::Type::MeleeHit, 0, m.source, m.target, Entity{},
-                                  world.get<Position>(m.target).value, m.damage});
+                                  world.get<Position>(m.target).value, dealt});
         }
     }
 
@@ -248,7 +246,7 @@ void combat_system(World& world, const SpatialIndex& spatial_index, core::Scalar
         world.emplace<Position>(projectile, Position{p.origin});
         world.emplace<Velocity>(projectile, Velocity{p.direction * p.speed});
         world.emplace<Projectile>(projectile, Projectile::make(p.damage, p.owner_team, kProjectileTtlSeconds, p.source, p.target,
-                                                                       player_of(world, p.source)));
+                                                                       p.owner_player));
         if (events != nullptr) {
             events->emit(SimEvent{SimEvent::Type::ProjectileLaunched, 0, p.source, p.target, projectile, p.origin,
                                   p.damage});
@@ -284,11 +282,16 @@ void projectile_collision_system(World& world, const SpatialIndex& spatial_index
             }
 
             if (hit.is_valid()) {
-                world.get<Health>(hit).current -= projectile.damage;
-                credit_damage(world, hit, projectile.source, projectile.owner_team, projectile.owner_player);
+                DamageInstance damage;
+                damage.source = projectile.source;
+                damage.target = hit;
+                damage.amount = projectile.damage;
+                damage.type = static_cast<components::DamageType>(projectile.damage_type);
+                damage.source_team = projectile.owner_team;
+                damage.source_player = projectile.owner_player;
+                const core::Scalar dealt = apply_damage(world, damage);
                 if (events != nullptr) {
-                    events->emit(SimEvent{SimEvent::Type::ProjectileHit, 0, Entity{}, hit, e, pos.value,
-                                          projectile.damage});
+                    events->emit(SimEvent{SimEvent::Type::ProjectileHit, 0, Entity{}, hit, e, pos.value, dealt});
                 }
                 to_destroy.push_back(e);
                 return;

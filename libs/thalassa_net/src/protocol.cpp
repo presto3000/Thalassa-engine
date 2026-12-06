@@ -60,7 +60,7 @@ void write_command(WireWriter& w, const sim::Command& c) {
 bool read_command(WireReader& r, sim::Command& out) {
     sim::Command c;
     const std::uint8_t type = r.u8();
-    if (type > static_cast<std::uint8_t>(sim::Command::Type::PlaceBuilding)) return false;
+    if (type > static_cast<std::uint8_t>(sim::Command::Type::ApplyModifier)) return false;
     c.type = static_cast<sim::Command::Type>(type);
     const std::uint32_t index = r.u32();
     const std::uint32_t generation = r.u32();

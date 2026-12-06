@@ -281,6 +281,7 @@ bool GameServer::validate_and_stamp(Client& client, const MatchState& match, sim
         }
         case sim::Command::Type::SpawnObstacle:
         case sim::Command::Type::RemoveObstacle:
+        case sim::Command::Type::ApplyModifier:
             return false;  // server-issued only
         case sim::Command::Type::PlaceBuilding:
             return validate_building_request(client, match, command);
