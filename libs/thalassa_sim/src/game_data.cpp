@@ -12,7 +12,7 @@ using core::Scalar;
 namespace {
 
 constexpr std::uint32_t kDataMagic = 0x44474854u;  // "THGD"
-constexpr std::uint32_t kDataFormat = 1;
+constexpr std::uint32_t kDataFormat = 2;
 constexpr std::size_t kMaxNameBytes = 256;
 constexpr std::uint64_t kMaxEntries = 100000;
 
@@ -31,7 +31,21 @@ bool valid(const UnitDef& u) {
         return false;
     }
     if (u.attack_kind < kNoAttackProfile || u.attack_kind > components::AttackProfile::kRanged) return false;
+    if (!ok(u.max_mana) || !ok(u.mana_regen_per_second) || u.max_mana < 0.0) return false;
     return true;
+}
+
+bool valid(const AbilityDef& a) {
+    if (a.id == 0 || a.name.size() > kMaxNameBytes) return false;
+    if (a.target > static_cast<std::uint32_t>(AbilityTarget::Point)) return false;
+    if (a.affects > static_cast<std::uint32_t>(AbilityAffects::Any)) return false;
+    if (a.damage_type > static_cast<std::uint32_t>(components::DamageType::Pure)) return false;
+    if (!ok(a.mana_cost) || !ok(a.cooldown_seconds) || !ok(a.cast_range) || !ok(a.radius) || !ok(a.damage) ||
+        !ok(a.heal) || !ok(a.modifier_seconds)) {
+        return false;
+    }
+    return a.mana_cost >= 0.0 && a.cooldown_seconds >= 0.0 && a.cast_range >= 0.0 && a.radius >= 0.0 &&
+           a.damage >= 0.0 && a.heal >= 0.0 && a.modifier_seconds >= 0.0;
 }
 
 bool valid(const ModifierDef& d) {
@@ -97,8 +111,13 @@ std::uint64_t fnv1a(std::span<const std::byte> data) {
 
 }  // namespace
 
-std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, ModifierCatalog modifiers) {
+std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, ModifierCatalog modifiers,
+                                                 std::vector<AbilityDef> abilities) {
     auto data = std::shared_ptr<GameData>(new GameData());
+    for (AbilityDef& a : abilities) {
+        if (!valid(a)) return nullptr;
+        if (!data->abilities_.emplace(a.id, std::move(a)).second) return nullptr;
+    }
     for (UnitDef& u : units) {
         if (!valid(u)) return nullptr;
         if (!data->units_.emplace(u.id, std::move(u)).second) return nullptr;  // duplicate id
@@ -107,6 +126,15 @@ std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, Mod
         if (id != d.id || !valid(d)) return nullptr;
     }
     data->modifiers_ = std::move(modifiers);
+    // Cross references: every slot names a known ability, every ability's modifier exists.
+    for (const auto& [id, u] : data->units_) {
+        for (const std::uint32_t slot : u.abilities) {
+            if (slot != 0 && !data->abilities_.contains(slot)) return nullptr;
+        }
+    }
+    for (const auto& [id, a] : data->abilities_) {
+        if (a.modifier != 0 && data->modifiers_.find(a.modifier) == nullptr) return nullptr;
+    }
     const std::vector<std::byte> blob = data->serialize();
     data->hash_ = fnv1a(blob);
     return data;
@@ -132,6 +160,25 @@ std::vector<std::byte> GameData::serialize() const {
         w.write_pod(u.attack_kind);
         w.write_pod(u.attack_windup_seconds);
         w.write_pod(u.projectile_speed);
+        w.write_pod(u.max_mana);
+        w.write_pod(u.mana_regen_per_second);
+        for (const std::uint32_t a : u.abilities) w.write_u32(a);
+    }
+    w.write_u64(abilities_.size());
+    for (const auto& [id, a] : abilities_) {
+        w.write_u32(a.id);
+        write_string(w, a.name);
+        w.write_u32(a.target);
+        w.write_u32(a.affects);
+        w.write_pod(a.mana_cost);
+        w.write_pod(a.cooldown_seconds);
+        w.write_pod(a.cast_range);
+        w.write_pod(a.radius);
+        w.write_pod(a.damage);
+        w.write_u32(a.damage_type);
+        w.write_pod(a.heal);
+        w.write_u32(a.modifier);
+        w.write_pod(a.modifier_seconds);
     }
     w.write_u64(modifiers_.all().size());
     for (const auto& [id, d] : modifiers_.all()) {
@@ -177,7 +224,30 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
         u.attack_kind = r.pod<std::int32_t>();
         u.attack_windup_seconds = r.pod<Scalar>();
         u.projectile_speed = r.pod<Scalar>();
+        u.max_mana = r.pod<Scalar>();
+        u.mana_regen_per_second = r.pod<Scalar>();
+        for (std::uint32_t& a : u.abilities) a = r.pod<std::uint32_t>();
         units.push_back(std::move(u));
+    }
+    std::vector<AbilityDef> abilities;
+    const std::uint64_t ability_count = r.pod<std::uint64_t>();
+    if (!r.good || ability_count > kMaxEntries) return nullptr;
+    for (std::uint64_t i = 0; i < ability_count && r.good; ++i) {
+        AbilityDef a;
+        a.id = r.pod<std::uint32_t>();
+        a.name = r.str();
+        a.target = r.pod<std::uint32_t>();
+        a.affects = r.pod<std::uint32_t>();
+        a.mana_cost = r.pod<Scalar>();
+        a.cooldown_seconds = r.pod<Scalar>();
+        a.cast_range = r.pod<Scalar>();
+        a.radius = r.pod<Scalar>();
+        a.damage = r.pod<Scalar>();
+        a.damage_type = r.pod<std::uint32_t>();
+        a.heal = r.pod<Scalar>();
+        a.modifier = r.pod<std::uint32_t>();
+        a.modifier_seconds = r.pod<Scalar>();
+        abilities.push_back(std::move(a));
     }
     ModifierCatalog catalog;
     const std::uint64_t mod_count = r.pod<std::uint64_t>();
@@ -211,7 +281,7 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
         catalog.add(d);
     }
     if (!r.good || r.offset != bytes.size()) return nullptr;  // short, or trailing garbage
-    return create(std::move(units), std::move(catalog));
+    return create(std::move(units), std::move(catalog), std::move(abilities));
 }
 
 const std::shared_ptr<const GameData>& GameData::builtin() {
@@ -224,6 +294,7 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.max_health = 140.0; u.attack_damage = 14.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 0.9;
         u.armor = 2.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
         u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.25;
+        u.max_mana = 100.0; u.mana_regen_per_second = 1.0; u.abilities[0] = kAbilityWarCry; u.abilities[1] = kAbilityHammer;
         units.push_back(u);
 
         u = {};
@@ -231,6 +302,8 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.max_health = 90.0; u.attack_damage = 11.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
         u.armor = 0.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
         u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.3; u.projectile_speed = 30.0;
+        u.max_mana = 150.0; u.mana_regen_per_second = 1.5;
+        u.abilities[0] = kAbilityFireBolt; u.abilities[1] = kAbilityFrostNova; u.abilities[2] = kAbilityPoisonDart;
         units.push_back(u);
 
         u = {};
@@ -239,7 +312,42 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.radius = 0.5; u.move_speed = 8.0;
         units.push_back(u);
 
-        return GameData::create(std::move(units), builtin_catalog());
+        std::vector<AbilityDef> abilities;
+        AbilityDef a;
+        const auto u32 = [](auto e) { return static_cast<std::uint32_t>(e); };
+
+        a = {};
+        a.id = kAbilityFireBolt; a.name = "fire bolt"; a.target = u32(AbilityTarget::Unit);
+        a.mana_cost = 25.0; a.cooldown_seconds = 4.0; a.cast_range = 12.0; a.damage = 60.0;
+        abilities.push_back(a);
+
+        a = {};
+        a.id = kAbilityFrostNova; a.name = "frost nova"; a.target = u32(AbilityTarget::Point);
+        a.mana_cost = 40.0; a.cooldown_seconds = 8.0; a.cast_range = 12.0; a.radius = 6.0; a.damage = 40.0;
+        a.modifier = kModSlow; a.modifier_seconds = 4.0;
+        abilities.push_back(a);
+
+        a = {};
+        a.id = kAbilityWarCry; a.name = "war cry"; a.target = u32(AbilityTarget::None);
+        a.affects = u32(AbilityAffects::Allies);
+        a.mana_cost = 50.0; a.cooldown_seconds = 20.0; a.radius = 8.0;
+        a.modifier = kModHaste; a.modifier_seconds = 6.0;
+        abilities.push_back(a);
+
+        a = {};
+        a.id = kAbilityPoisonDart; a.name = "poison dart"; a.target = u32(AbilityTarget::Unit);
+        a.mana_cost = 30.0; a.cooldown_seconds = 6.0; a.cast_range = 14.0;
+        a.modifier = kModPoison;
+        abilities.push_back(a);
+
+        a = {};
+        a.id = kAbilityHammer; a.name = "hammer"; a.target = u32(AbilityTarget::Unit);
+        a.mana_cost = 60.0; a.cooldown_seconds = 12.0; a.cast_range = 6.0; a.damage = 50.0;
+        a.damage_type = u32(components::DamageType::Physical);
+        a.modifier = kModStun; a.modifier_seconds = 2.0;
+        abilities.push_back(a);
+
+        return GameData::create(std::move(units), builtin_catalog(), std::move(abilities));
     }();
     return data;
 }

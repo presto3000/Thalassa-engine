@@ -291,6 +291,18 @@ bool GameServer::validate_and_stamp(Client& client, const MatchState& match, sim
             if (!(command.speed >= 0.0) || command.speed > 1.0e4) return false;
             return true;
         }
+        case sim::Command::Type::CastAbility: {
+            // Only the caster's owner may cast, and only a real slot. Everything else (mana, cooldown, range, team
+            // of the target) is decided by the simulation when the command runs, so a cheat just fails there.
+            const auto& world = host_.match_world(client.match).world();
+            if (!world.is_alive(command.entity)) return false;
+            if (!world.has<sim::components::Owner>(command.entity)) return false;
+            if (world.get<sim::components::Owner>(command.entity).player != client.player) return false;
+            if (command.unit_type >= sim::components::kMaxAbilitySlots) return false;
+            const auto& p = command.position;
+            if (!(std::abs(p.x) < 1.0e5 && std::abs(p.y) < 1.0e5 && std::abs(p.z) < 1.0e5)) return false;
+            return true;
+        }
         case sim::Command::Type::SpawnObstacle:
         case sim::Command::Type::RemoveObstacle:
         case sim::Command::Type::ApplyModifier:

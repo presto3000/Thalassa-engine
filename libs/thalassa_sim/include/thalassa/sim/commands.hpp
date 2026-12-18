@@ -52,6 +52,8 @@ struct Command {
                          // otherwise nothing is created and a BuildingRejected event is emitted
         ApplyModifier,   // `entity` gets modifier `unit_type` (a ModifierDef id) from `target` (the source, optional)
                          // for `speed` seconds (0 = the modifier's default length). Server-issued only.
+        CastAbility,     // `entity` casts ability slot `unit_type` (0..3) aimed at `target` and/or `position`;
+                         // the simulation checks legality when it runs (see abilities.hpp)
     };
 
     Type type = Type::MoveTo;
@@ -153,6 +155,17 @@ struct Command {
         c.target = source_unit;
         c.unit_type = modifier_def;
         c.speed = seconds;
+        return c;
+    }
+    [[nodiscard]] static Command cast_ability(core::ecs::Entity caster, std::uint32_t slot,
+                                               core::ecs::Entity target_unit = {},
+                                               core::math::Vec3 aim_point = {0.0, 0.0, 0.0}) {
+        Command c;
+        c.type = Type::CastAbility;
+        c.entity = caster;
+        c.unit_type = slot;
+        c.target = target_unit;
+        c.position = aim_point;
         return c;
     }
     [[nodiscard]] static Command remove_obstacle(core::ecs::Entity obstacle) {

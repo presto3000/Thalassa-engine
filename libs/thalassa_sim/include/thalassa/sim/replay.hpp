@@ -33,7 +33,7 @@
 namespace thalassa::sim {
 
 inline constexpr std::uint32_t kSnapshotMagic = 0x54484C41;  // "THLA" (Thalassa)
-inline constexpr std::uint32_t kSnapshotVersion = 11;  // v2: Team/Owner/Health/CombatStats/Projectile; v3: AttackProfile/AttackState; v4: nav hash, Radius/Path; v5: MoveProgress; v6: Chase; v7: Obstacle; v8: LastAttacker (+ Projectile source/target); v9: Defense (+ Projectile damage type); v10: Modifier; v11: game data hash, UnitInfo
+inline constexpr std::uint32_t kSnapshotVersion = 12;  // v2: Team/Owner/Health/CombatStats/Projectile; v3: AttackProfile/AttackState; v4: nav hash, Radius/Path; v5: MoveProgress; v6: Chase; v7: Obstacle; v8: LastAttacker (+ Projectile source/target); v9: Defense (+ Projectile damage type); v10: Modifier; v11: game data hash, UnitInfo; v12: Mana, Abilities
 
 // Serializes `world` into `writer`. See the file-level comment for scope.
 void save_world(const SimWorld& world, core::serialization::ByteWriter& writer);

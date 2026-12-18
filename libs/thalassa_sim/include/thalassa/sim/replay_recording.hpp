@@ -32,7 +32,7 @@
 namespace thalassa::sim {
 
 inline constexpr std::uint32_t kReplayMagic = 0x50525448;  // "HTRP"
-inline constexpr std::uint32_t kReplayVersion = 11;  // v2: Command carries attack kind/windup/projectile speed; v3: + unit_type; v4: + radius; v5: + embedded NavMap; v6: Command::target (AttackTarget); v7: Command::half_y (obstacles); v8: world checksums include kill credit; v9: ... and Defense / projectile damage type; v10: modifiers + Command::ApplyModifier; v11: embedded GameData (older checkpoints do not match)
+inline constexpr std::uint32_t kReplayVersion = 12;  // v2: Command carries attack kind/windup/projectile speed; v3: + unit_type; v4: + radius; v5: + embedded NavMap; v6: Command::target (AttackTarget); v7: Command::half_y (obstacles); v8: world checksums include kill credit; v9: ... and Defense / projectile damage type; v10: modifiers + Command::ApplyModifier; v11: embedded GameData; v12: abilities in GameData + Command::CastAbility (older checkpoints do not match)
 
 // FNV-1a 64 over the complete serialized world state (save_world bytes).
 [[nodiscard]] std::uint64_t world_checksum(const SimWorld& world);

@@ -7,6 +7,7 @@
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/core/random.hpp"
 #include "thalassa/core/types.hpp"
+#include "thalassa/sim/abilities.hpp"
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/components.hpp"
@@ -126,6 +127,7 @@ public:
         // once per tick, before anything reads them.
         systems::modifier_system(ecs_world_, game_data_->modifiers());
         systems::stats_system(ecs_world_, &game_data_->modifiers());
+        systems::ability_system(ecs_world_, dt);  // mana regeneration, ability cooldowns
 
         // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
         // grids, then repair the routes that the change broke, before new orders are planned.

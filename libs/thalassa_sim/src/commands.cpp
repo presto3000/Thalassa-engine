@@ -1,5 +1,7 @@
 #include "thalassa/sim/commands.hpp"
 
+#include "thalassa/sim/abilities.hpp"
+
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/modifiers.hpp"
@@ -62,6 +64,16 @@ Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd
         world.emplace<components::AttackState>(e, components::AttackState{});
     }
     world.emplace<components::UnitInfo>(e, components::UnitInfo{def.id, def.kind});
+    if (def.max_mana > 0.0) {
+        world.emplace<components::Mana>(e, components::Mana{def.max_mana, def.max_mana, def.mana_regen_per_second});
+    }
+    components::Abilities slots;
+    bool any = false;
+    for (std::uint32_t i = 0; i < components::kMaxAbilitySlots; ++i) {
+        slots.id[i] = def.abilities[i];
+        any = any || def.abilities[i] != 0;
+    }
+    if (any) world.emplace<components::Abilities>(e, slots);
     return e;
 }
 }  // namespace
@@ -170,6 +182,13 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
             case Command::Type::RemoveObstacle: {
                 if (world.is_alive(cmd.entity) && world.has<components::Obstacle>(cmd.entity)) {
                     world.destroy_entity(cmd.entity);
+                }
+                break;
+            }
+            case Command::Type::CastAbility: {
+                if (context != nullptr && context->data != nullptr) {
+                    (void)cast_ability(world, *context->data, context->tick_duration_seconds, context->events,
+                                       cmd.entity, cmd.unit_type, cmd.target, cmd.position);
                 }
                 break;
             }

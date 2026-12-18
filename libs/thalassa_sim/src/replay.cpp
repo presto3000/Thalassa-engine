@@ -75,6 +75,9 @@ void save_world(const SimWorld& world, ByteWriter& writer) {
     save_component(world.world().find_pool<components::Modifier>());
     // Unit-info slice (snapshot v11).
     save_component(world.world().find_pool<components::UnitInfo>());
+    // Ability slice (snapshot v12): mana pools and ability slots / cooldowns.
+    save_component(world.world().find_pool<components::Mana>());
+    save_component(world.world().find_pool<components::Abilities>());
 }
 
 void load_world(SimWorld& world, ByteReader& reader) {
@@ -112,6 +115,8 @@ void load_world(SimWorld& world, ByteReader& reader) {
     world.world().ensure_pool<components::Defense>().deserialize(reader);
     world.world().ensure_pool<components::Modifier>().deserialize(reader);
     world.world().ensure_pool<components::UnitInfo>().deserialize(reader);
+    world.world().ensure_pool<components::Mana>().deserialize(reader);
+    world.world().ensure_pool<components::Abilities>().deserialize(reader);
 
     world.rng().restore(rng_state, rng_inc);
     world.set_ticks_simulated(ticks);

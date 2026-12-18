@@ -32,7 +32,7 @@
 
 namespace thalassa::net {
 
-inline constexpr std::uint32_t kProtocolVersion = 7;  // v2: Command carries unit_type (client spawn requests); v3: + radius; v4: nav map hash in Hello/Welcome; v5: Command::target + AttackTarget; v6: obstacle commands, Command::half_y; v7: game data hash in Hello/Welcome, DataMismatch
+inline constexpr std::uint32_t kProtocolVersion = 8;  // v2: Command carries unit_type (client spawn requests); v3: + radius; v4: nav map hash in Hello/Welcome; v5: Command::target + AttackTarget; v6: obstacle commands, Command::half_y; v7: game data hash in Hello/Welcome, DataMismatch; v8: Command::CastAbility
 
 enum class MessageType : std::uint8_t {
     Hello = 1,

@@ -746,7 +746,9 @@ std::shared_ptr<const sim::GameData> tweaked_data() {
         if (id == sim::kUnitFootman) { d.max_health = 300.0; d.move_speed = 2.0; }
         units.push_back(d);
     }
-    return sim::GameData::create(std::move(units), sim::GameData::builtin()->modifiers());
+    std::vector<sim::AbilityDef> abilities;
+    for (const auto& [id, a] : sim::GameData::builtin()->abilities()) abilities.push_back(a);
+    return sim::GameData::create(std::move(units), sim::GameData::builtin()->modifiers(), std::move(abilities));
 }
 }  // namespace
 
@@ -808,6 +810,40 @@ TEST_CASE("game data: client spawn by def id takes stats and speed from the def;
     const sim::ReplayRecording rec = w.server->export_replay(m);
     REQUIRE(rec.game_data != nullptr);
     CHECK(rec.game_data->hash() == data->hash());
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("abilities: clients cast over the network; cheats are rejected; replay is exact", "[net][server][ability]") {
+    World w(43, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.2});
+    const MatchId m = w.server->create_match(9);
+    GameClient& a = w.add_client(m);  // player 1, team 0
+    GameClient& b = w.add_client(m);  // player 2, team 1
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitArcher, {0.0, 0.0, 0.0}, a.player_id(), 0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitFootman, {8.0, 0.0, 0.0}, b.player_id(), 1));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const Entity archer = units_of(a.confirmed_world(), a.player_id()).at(0);
+    const Entity footman = units_of(a.confirmed_world(), b.player_id()).at(0);
+    const auto& sw = w.server->host().match_world(m).world();
+    const double hp0 = sw.get<Health>(footman).current;
+
+    REQUIRE(a.issue_command(Command::cast_ability(archer, 0, footman)));       // legal
+    REQUIRE(b.issue_command(Command::cast_ability(archer, 0, footman)));       // not b's unit
+    REQUIRE(a.issue_command(Command::cast_ability(archer, 9, footman)));       // no such slot
+    w.run(1.0);
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == 2);
+    CHECK(sw.get<Health>(footman).current < hp0);
+    CHECK(sw.get<sim::components::Mana>(archer).current < 150.0);
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    const sim::ReplayRecording rec = w.server->export_replay(m);
     sim::ReplayPlayer player(rec);
     while (player.step_tick()) {}
     CHECK(player.final_checksum_matches());

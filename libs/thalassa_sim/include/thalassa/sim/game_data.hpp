@@ -22,6 +22,33 @@ namespace thalassa::sim {
 
 inline constexpr std::int32_t kNoAttackProfile = -1;  // UnitDef::attack_kind: legacy instant projectile
 
+// What an ability is aimed at, and whom it affects.
+enum class AbilityTarget : std::uint32_t {
+    None = 0,   // no aim: acts on the caster (radius 0) or around the caster (radius > 0)
+    Unit = 1,   // aimed at a unit within cast_range; with radius > 0 it acts around that unit
+    Point = 2,  // aimed at a point within cast_range; needs radius > 0 to hit anything
+};
+enum class AbilityAffects : std::uint32_t { Enemies = 0, Allies = 1, Any = 2 };
+
+// An ability, as data (A4). Casting is instant (no cast point yet) and costs mana + starts the cooldown; the effects
+// are applied to every affected unit: damage (reduced by the target's defenses via apply_damage), heal, and one
+// modifier (poison, slow, stun ...). Which unit casts it comes from UnitDef::abilities.
+struct AbilityDef {
+    std::uint32_t id = 0;  // non-zero, unique
+    std::string name;
+    std::uint32_t target = static_cast<std::uint32_t>(AbilityTarget::Unit);
+    std::uint32_t affects = static_cast<std::uint32_t>(AbilityAffects::Enemies);
+    core::Scalar mana_cost = 0.0;
+    core::Scalar cooldown_seconds = 0.0;
+    core::Scalar cast_range = 0.0;  // meters from the caster (ignored for target None)
+    core::Scalar radius = 0.0;      // 0 = one unit; > 0 = every affected unit within this distance of the aim center
+    core::Scalar damage = 0.0;
+    std::uint32_t damage_type = static_cast<std::uint32_t>(components::DamageType::Magical);
+    core::Scalar heal = 0.0;
+    std::uint32_t modifier = 0;  // ModifierDef id applied to each affected unit (0 = none)
+    core::Scalar modifier_seconds = 0.0;  // 0 = the modifier's default length
+};
+
 struct UnitDef {
     std::uint32_t id = 0;  // non-zero, unique; what clients request and UnitInfo::def_id records
     std::uint32_t kind = static_cast<std::uint32_t>(components::UnitKind::Unknown);
@@ -37,12 +64,16 @@ struct UnitDef {
     std::int32_t attack_kind = kNoAttackProfile;  // kNoAttackProfile, AttackProfile::kMelee or ::kRanged
     core::Scalar attack_windup_seconds = 0.0;
     core::Scalar projectile_speed = 30.0;
+    core::Scalar max_mana = 0.0;  // 0 = no mana pool
+    core::Scalar mana_regen_per_second = 0.0;
+    std::uint32_t abilities[components::kMaxAbilitySlots] = {0, 0, 0, 0};  // AbilityDef ids per slot (0 = empty)
 };
 
 class GameData {
 public:
     // Null if invalid: an id is 0 or repeated, a value is negative / not finite, an enum is out of range.
-    [[nodiscard]] static std::shared_ptr<const GameData> create(std::vector<UnitDef> units, ModifierCatalog modifiers);
+    [[nodiscard]] static std::shared_ptr<const GameData> create(std::vector<UnitDef> units, ModifierCatalog modifiers,
+                                                                  std::vector<AbilityDef> abilities = {});
 
     // The built-in content: the built-in modifiers (poison, slow, ...) and the arena units below.
     [[nodiscard]] static const std::shared_ptr<const GameData>& builtin();
@@ -52,6 +83,11 @@ public:
         return it == units_.end() ? nullptr : &it->second;
     }
     [[nodiscard]] const std::map<std::uint32_t, UnitDef>& units() const noexcept { return units_; }
+    [[nodiscard]] const AbilityDef* ability(std::uint32_t id) const noexcept {
+        const auto it = abilities_.find(id);
+        return it == abilities_.end() ? nullptr : &it->second;
+    }
+    [[nodiscard]] const std::map<std::uint32_t, AbilityDef>& abilities() const noexcept { return abilities_; }
     [[nodiscard]] const ModifierCatalog& modifiers() const noexcept { return modifiers_; }
     [[nodiscard]] std::uint64_t hash() const noexcept { return hash_; }
 
@@ -60,6 +96,7 @@ public:
 
 private:
     std::map<std::uint32_t, UnitDef> units_;  // ordered: deterministic iteration / hashing
+    std::map<std::uint32_t, AbilityDef> abilities_;
     ModifierCatalog modifiers_;
     std::uint64_t hash_ = 0;
 };
@@ -68,5 +105,12 @@ private:
 inline constexpr std::uint32_t kUnitFootman = 101;  // melee, 140 HP
 inline constexpr std::uint32_t kUnitArcher = 102;   // ranged, 90 HP
 inline constexpr std::uint32_t kUnitScout = 103;    // legacy instant shooter, 100 HP
+
+// Ids of the built-in abilities.
+inline constexpr std::uint32_t kAbilityFireBolt = 201;   // unit target, 60 magical damage, 25 mana, 4 s
+inline constexpr std::uint32_t kAbilityFrostNova = 202;  // point target, 6 m radius, 40 magical damage + slow
+inline constexpr std::uint32_t kAbilityWarCry = 203;     // no target, 8 m around the caster, allies get haste
+inline constexpr std::uint32_t kAbilityPoisonDart = 204; // unit target, applies poison
+inline constexpr std::uint32_t kAbilityHammer = 205;     // unit target, 2 s stun + 50 physical damage
 
 }  // namespace thalassa::sim

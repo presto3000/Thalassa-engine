@@ -154,6 +154,23 @@ struct UnitInfo {
 };
 static_assert(sizeof(UnitInfo) == 8, "UnitInfo must have no implicit padding");
 
+// Mana pool (A4). Present on units whose UnitDef has max_mana > 0. Regenerates every tick (ability_system).
+struct Mana {
+    core::Scalar current = 0.0;
+    core::Scalar max = 0.0;
+    core::Scalar regen_per_second = 0.0;
+};
+static_assert(sizeof(Mana) == 24, "Mana must have no implicit padding");
+
+// The abilities a unit can cast: AbilityDef ids (GameData) per slot (0 = empty) and the ticks left before each slot
+// can be cast again. Present on units whose UnitDef lists at least one ability.
+inline constexpr std::uint32_t kMaxAbilitySlots = 4;
+struct Abilities {
+    std::uint32_t id[kMaxAbilitySlots] = {0, 0, 0, 0};
+    std::uint32_t cooldown_ticks[kMaxAbilitySlots] = {0, 0, 0, 0};
+};
+static_assert(sizeof(Abilities) == 32, "Abilities must have no implicit padding");
+
 // One active effect on a unit (poison, slow, stun, buff ...). Every effect instance is its own entity (no
 // Position, just this), so it is saved in snapshots, ordered deterministically and found by ordinary queries.
 // What the effect DOES comes from the data table entry `def` (ModifierDef in modifiers.hpp); this struct holds

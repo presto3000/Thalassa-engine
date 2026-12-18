@@ -5,6 +5,7 @@ add_library(thalassa_sim STATIC
     src/stats.cpp
     src/damage.cpp
     src/modifiers.cpp
+    src/abilities.cpp
     src/game_data.cpp
     src/systems/crowd.cpp
     src/systems/chase.cpp

@@ -36,6 +36,8 @@ struct SimEvent {
                              //   source=who landed the killing blow (invalid if nobody), value=1 if it was a deny
         BuildingPlaced,      // a PlaceBuilding was accepted. target=new entity, position=center, value=Obstacle::kind
         BuildingRejected,    // a PlaceBuilding was refused. position=requested center, value=PlacementResult code
+        AbilityCast,         // a cast succeeded. source=caster, target (if any), position=aim point, value=ability id
+        AbilityFailed,       // a cast was refused. source=caster, value=CastResult code, value2=slot
     };
 
     Type type = Type::AttackStarted;
