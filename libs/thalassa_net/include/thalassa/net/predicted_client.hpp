@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "thalassa/core/types.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/sim_world.hpp"
@@ -28,8 +29,14 @@ public:
     // same seed and fed the same commands in the same tick order.
     // `nav_map` (optional) must be the match's navigation map: both worlds are
     // built on it, since a snapshot only loads into a world with the same map.
-    explicit PredictedClient(std::uint64_t rng_seed, std::shared_ptr<const sim::nav::NavMap> nav_map = nullptr)
+    // `game_data` (optional, null = built-in) must be the server's: both worlds run on it.
+    explicit PredictedClient(std::uint64_t rng_seed, std::shared_ptr<const sim::nav::NavMap> nav_map = nullptr,
+                             std::shared_ptr<const sim::GameData> game_data = nullptr)
         : confirmed_world_(rng_seed), predicted_world_(rng_seed) {
+        if (game_data != nullptr) {
+            confirmed_world_.set_game_data(game_data);
+            predicted_world_.set_game_data(std::move(game_data));
+        }
         if (nav_map != nullptr) {
             confirmed_world_.set_nav_map(nav_map);
             predicted_world_.set_nav_map(std::move(nav_map));

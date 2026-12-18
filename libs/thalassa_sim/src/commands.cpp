@@ -70,6 +70,16 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                                     const CommandContext* context) {
     std::vector<Entity> spawned;
 
+    // Units made from a UnitDef move at the def's speed: the speed in a MoveTo/AttackTarget is only a fallback
+    // for legacy units, so a client cannot speed-hack by sending a big number.
+    const auto order_speed = [&](Entity e, double requested) {
+        if (context != nullptr && context->data != nullptr && world.has<components::UnitInfo>(e)) {
+            const UnitDef* def = context->data->unit(world.get<components::UnitInfo>(e).def_id);
+            if (def != nullptr) return def->move_speed;
+        }
+        return requested;
+    };
+
     for (const Command& cmd : commands) {
         switch (cmd.type) {
             case Command::Type::SpawnUnit: {
@@ -116,7 +126,7 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                     // per-order precision control.
                     if (world.has<components::Chase>(cmd.entity)) world.remove<components::Chase>(cmd.entity);
                     world.emplace<components::Destination>(cmd.entity,
-                                                             components::Destination{cmd.position, cmd.speed, 0.5});
+                                                             components::Destination{cmd.position, order_speed(cmd.entity, cmd.speed), 0.5});
                 }
                 break;
             }
@@ -172,7 +182,7 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                     if (world.has<components::Path>(cmd.entity)) world.remove<components::Path>(cmd.entity);
                     components::Chase chase;
                     chase.target = cmd.target;
-                    chase.speed = cmd.speed;
+                    chase.speed = order_speed(cmd.entity, cmd.speed);
                     world.emplace<components::Chase>(cmd.entity, chase);
                 }
                 break;

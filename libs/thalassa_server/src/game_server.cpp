@@ -20,11 +20,13 @@ GameServer::GameServer(net::ITransport& transport, ServerConfig config, double n
                          "GameServer: tick duration must match SimWorld's (1/60 s)");
 }
 
-core::MatchId GameServer::create_match(std::uint64_t rng_seed, std::shared_ptr<const sim::nav::NavMap> nav_map) {
-    const core::MatchId id = host_.create_match(rng_seed, nav_map);
+core::MatchId GameServer::create_match(std::uint64_t rng_seed, std::shared_ptr<const sim::nav::NavMap> nav_map,
+                                       std::shared_ptr<const sim::GameData> game_data) {
+    const core::MatchId id = host_.create_match(rng_seed, nav_map, game_data);
     MatchState state;
     state.seed = rng_seed;
     state.nav_map = std::move(nav_map);
+    state.game_data = host_.match_world(id).game_data();
     matches_.emplace(id.value(), std::move(state));
     return id;
 }
@@ -133,6 +135,8 @@ void GameServer::handle_hello(PeerId peer, Client& client, const net::HelloMsg& 
     MatchState& match = it->second;
     const std::uint64_t match_nav_hash = match.nav_map ? match.nav_map->hash() : 0;
     if (hello.nav_hash != match_nav_hash) return reject(net::RejectReason::NavMismatch);
+    const std::uint64_t match_data_hash = match.game_data->hash();
+    if (hello.data_hash != match_data_hash) return reject(net::RejectReason::DataMismatch);
     client.phase = ClientPhase::Joined;
     client.match = match_id;
     client.player = core::PlayerId{next_player_id_++};
@@ -150,6 +154,7 @@ void GameServer::handle_hello(PeerId peer, Client& client, const net::HelloMsg& 
     welcome.tick_duration_seconds = config_.tick_duration_seconds;
     welcome.server_tick = core::to_u64(host_.match_tick(match_id));
     welcome.nav_hash = match_nav_hash;
+    welcome.data_hash = match_data_hash;
     (void)client.channel.send_reliable(net::encode(welcome));
 }
 
@@ -161,7 +166,13 @@ bool GameServer::validate_spawn_request(Client& client, const MatchState& match,
     for (const UnitTemplate& t : policy.templates) {
         if (t.id != 0 && t.id == command.unit_type) { unit = &t; break; }
     }
-    if (unit == nullptr) return false;  // unknown (or 0 = "custom stats", never allowed from a client)
+    const sim::UnitDef* def = nullptr;
+    if (unit == nullptr) {
+        for (const std::uint32_t id : policy.unit_defs) {
+            if (id != 0 && id == command.unit_type) { def = match.game_data->unit(id); break; }
+        }
+    }
+    if (unit == nullptr && def == nullptr) return false;  // unknown (or 0 = "custom stats"), never from a client
 
     const core::math::Vec3 p = command.position;
     if (std::abs(p.x) > 1.0e5 || std::abs(p.y) > 1.0e5 || std::abs(p.z) > 1.0e5) return false;
@@ -194,12 +205,13 @@ bool GameServer::validate_spawn_request(Client& client, const MatchState& match,
     if (count >= policy.max_units_per_player) return false;
 
     // Accepted: everything but position comes from the server.
-    sim::Command stamped = unit->stats;
+    sim::Command stamped = unit != nullptr ? unit->stats
+                                           : sim::Command::spawn_from_def(def->id, p, client.player, client.team);
     stamped.type = sim::Command::Type::SpawnUnit;
     stamped.position = p;
     stamped.owner = client.player;
     stamped.team = client.team;
-    stamped.unit_type = unit->id;
+    stamped.unit_type = unit != nullptr ? unit->id : def->id;
     command = stamped;
     client.has_spawned = true;
     client.last_spawn_tick = now_tick;
@@ -397,6 +409,7 @@ sim::ReplayRecording GameServer::export_replay(core::MatchId match) const {
     rec.final_checksum = sim::world_checksum(host_.match_world(match));
     rec.checkpoint_interval = 0;
     rec.nav_map = it->second.nav_map;
+    rec.game_data = it->second.game_data;
     for (const LoggedCommand& lc : it->second.history) rec.commands.add(lc.tick, lc.command);
     return rec;
 }

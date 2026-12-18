@@ -34,6 +34,8 @@ void spawn_arena(GameServer& server, core::MatchId match, std::uint32_t players)
 void configure_client_spawns(ServerConfig& server, std::uint32_t players) {
     ClientSpawnPolicy& p = server.client_spawns;
     p.enabled = true;
+    // Data-driven units (GameData ids): clients may ask for these by def id; legacy templates 1-3 stay for old clients.
+    p.unit_defs = {sim::kUnitFootman, sim::kUnitArcher, sim::kUnitScout};
     p.templates.push_back({1, sim::Command::spawn_unit({}, core::PlayerId{}, 0, 140.0, 14.0, 2.5, 0.9).as_melee(0.25)});
     p.templates.push_back({2, sim::Command::spawn_unit({}, core::PlayerId{}, 0, 90.0, 11.0, 15.0, 1.0).as_ranged(0.3, 30.0)});
     p.templates.push_back({3, sim::Command::spawn_unit({}, core::PlayerId{}, 0, 100.0, 12.0, 15.0, 0.8)});
@@ -78,7 +80,7 @@ std::unique_ptr<DedicatedServer> DedicatedServer::create(const DedicatedServerCo
     ServerConfig server_config = config.server;
     if (config.client_spawns) configure_client_spawns(server_config, config.players);
     s->game_ = std::make_unique<GameServer>(*s->transport_, server_config, 0.0);
-    s->match_ = s->game_->create_match(config.seed, config.nav_map);
+    s->match_ = s->game_->create_match(config.seed, config.nav_map, config.game_data);
     spawn_arena(*s->game_, s->match_, config.players);
     return s;
 }

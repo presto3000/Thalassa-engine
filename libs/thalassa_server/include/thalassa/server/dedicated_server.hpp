@@ -37,6 +37,7 @@ struct DedicatedServerConfig {
     // (x in [-20,-8] for even teams, [8,20] for odd), up to 12 units per player.
     bool client_spawns = false;
     std::shared_ptr<const sim::nav::NavMap> nav_map;  // optional; joiners must hold the same map
+    std::shared_ptr<const sim::GameData> game_data;   // optional (null = builtin); joiners must hold the same data
     ServerConfig server;
 };
 

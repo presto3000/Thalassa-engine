@@ -13,7 +13,7 @@ GameClient::GameClient(ITransport& transport, PeerId server, std::uint32_t match
       config_(config),
       channel_(transport, server, now, config.channel),
       started_at_(now) {
-    (void)channel_.send_reliable(encode(HelloMsg{kProtocolVersion, match_id_, config_.nav_map ? config_.nav_map->hash() : 0}));
+    (void)channel_.send_reliable(encode(HelloMsg{kProtocolVersion, match_id_, config_.nav_map ? config_.nav_map->hash() : 0, own_data_hash()}));
 }
 
 void GameClient::update(double now) {
@@ -68,12 +68,17 @@ void GameClient::handle_message(const ChannelMessage& message, double now) {
                 state_ = ClientState::Rejected;
                 return;
             }
+            if (w->data_hash != own_data_hash()) {  // defensive, like the nav check above
+                reject_reason_ = RejectReason::DataMismatch;
+                state_ = ClientState::Rejected;
+                return;
+            }
             player_id_ = core::PlayerId{w->player_id};
             team_ = w->team;
             tick_duration_ = w->tick_duration_seconds;
             welcome_tick_ = w->server_tick;
             welcome_time_ = now;
-            prediction_ = std::make_unique<PredictedClient>(w->rng_seed, config_.nav_map);
+            prediction_ = std::make_unique<PredictedClient>(w->rng_seed, config_.nav_map, config_.game_data);
             prediction_->set_confirmed_events_enabled(events_enabled_);
             state_ = ClientState::Joined;
             break;

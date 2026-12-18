@@ -32,7 +32,7 @@
 
 namespace thalassa::net {
 
-inline constexpr std::uint32_t kProtocolVersion = 6;  // v2: Command carries unit_type (client spawn requests); v3: + radius; v4: nav map hash in Hello/Welcome; v5: Command::target + AttackTarget; v6: obstacle commands, Command::half_y
+inline constexpr std::uint32_t kProtocolVersion = 7;  // v2: Command carries unit_type (client spawn requests); v3: + radius; v4: nav map hash in Hello/Welcome; v5: Command::target + AttackTarget; v6: obstacle commands, Command::half_y; v7: game data hash in Hello/Welcome, DataMismatch
 
 enum class MessageType : std::uint8_t {
     Hello = 1,
@@ -48,12 +48,14 @@ enum class RejectReason : std::uint8_t {
     UnknownMatch = 2,
     ServerFull = 3,
     NavMismatch = 4,  // client and match use different navigation maps
+    DataMismatch = 5,  // client and server use different game data (units, effects)
 };
 
 struct HelloMsg {
     std::uint32_t version = kProtocolVersion;
     std::uint32_t match_id = 0;
     std::uint64_t nav_hash = 0;  // hash of the client's nav map (0 = none); must equal the match's
+    std::uint64_t data_hash = 0;  // hash of the client's GameData; must equal the server's
 };
 struct ClientCommandMsg {
     std::uint64_t target_tick = 0;
@@ -67,6 +69,7 @@ struct WelcomeMsg {
     double tick_duration_seconds = 1.0 / 60.0;
     std::uint64_t server_tick = 0;  // the server's current tick when it sent this
     std::uint64_t nav_hash = 0;     // the match's nav map hash (0 = none)
+    std::uint64_t data_hash = 0;    // the server's GameData hash
 };
 struct RejectMsg {
     RejectReason reason = RejectReason::BadVersion;
