@@ -49,6 +49,13 @@ struct AbilityDef {
     core::Scalar modifier_seconds = 0.0;  // 0 = the modifier's default length
 };
 
+// Global economy numbers (Dota 2): starting gold and the passive income every hero player gets.
+struct EconomyRules {
+    std::int32_t start_gold = 600;
+    std::int32_t income_gold = 1;            // gold per income tick ...
+    core::Scalar income_interval_seconds = 2.0 / 3.0;  // ... every 0.67 s = 90 gold per minute
+};
+
 struct UnitDef {
     std::uint32_t id = 0;  // non-zero, unique; what clients request and UnitInfo::def_id records
     std::uint32_t kind = static_cast<std::uint32_t>(components::UnitKind::Unknown);
@@ -64,6 +71,11 @@ struct UnitDef {
     std::int32_t attack_kind = kNoAttackProfile;  // kNoAttackProfile, AttackProfile::kMelee or ::kRanged
     core::Scalar attack_windup_seconds = 0.0;
     core::Scalar projectile_speed = 30.0;
+    // Gold when this unit dies to an enemy last hit: the killer's player gets a random whole number in
+    // [bounty_min, bounty_max]; every player on the killer's team additionally gets `team_bounty` (buildings).
+    std::int32_t bounty_min = 0;
+    std::int32_t bounty_max = 0;
+    std::int32_t team_bounty = 0;
     core::Scalar max_mana = 0.0;  // 0 = no mana pool
     core::Scalar mana_regen_per_second = 0.0;
     std::uint32_t abilities[components::kMaxAbilitySlots] = {0, 0, 0, 0};  // AbilityDef ids per slot (0 = empty)
@@ -73,7 +85,8 @@ class GameData {
 public:
     // Null if invalid: an id is 0 or repeated, a value is negative / not finite, an enum is out of range.
     [[nodiscard]] static std::shared_ptr<const GameData> create(std::vector<UnitDef> units, ModifierCatalog modifiers,
-                                                                  std::vector<AbilityDef> abilities = {});
+                                                                  std::vector<AbilityDef> abilities = {},
+                                                                  EconomyRules economy = {});
 
     // The built-in content: the built-in modifiers (poison, slow, ...) and the arena units below.
     [[nodiscard]] static const std::shared_ptr<const GameData>& builtin();
@@ -89,6 +102,7 @@ public:
     }
     [[nodiscard]] const std::map<std::uint32_t, AbilityDef>& abilities() const noexcept { return abilities_; }
     [[nodiscard]] const ModifierCatalog& modifiers() const noexcept { return modifiers_; }
+    [[nodiscard]] const EconomyRules& economy() const noexcept { return economy_; }
     [[nodiscard]] std::uint64_t hash() const noexcept { return hash_; }
 
     [[nodiscard]] std::vector<std::byte> serialize() const;
@@ -98,6 +112,7 @@ private:
     std::map<std::uint32_t, UnitDef> units_;  // ordered: deterministic iteration / hashing
     std::map<std::uint32_t, AbilityDef> abilities_;
     ModifierCatalog modifiers_;
+    EconomyRules economy_;
     std::uint64_t hash_ = 0;
 };
 
@@ -105,6 +120,8 @@ private:
 inline constexpr std::uint32_t kUnitFootman = 101;  // melee, 140 HP
 inline constexpr std::uint32_t kUnitArcher = 102;   // ranged, 90 HP
 inline constexpr std::uint32_t kUnitScout = 103;    // legacy instant shooter, 100 HP
+inline constexpr std::uint32_t kUnitMeleeCreep = 104;   // lane creep, 550 HP, bounty 34-39
+inline constexpr std::uint32_t kUnitRangedCreep = 105;  // lane creep, 300 HP, bounty 43-52
 
 // Ids of the built-in abilities.
 inline constexpr std::uint32_t kAbilityFireBolt = 201;   // unit target, 60 magical damage, 25 mana, 4 s

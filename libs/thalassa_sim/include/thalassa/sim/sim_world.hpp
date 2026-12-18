@@ -9,6 +9,7 @@
 #include "thalassa/core/types.hpp"
 #include "thalassa/sim/abilities.hpp"
 #include "thalassa/sim/commands.hpp"
+#include "thalassa/sim/economy.hpp"
 #include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/events.hpp"
@@ -128,6 +129,7 @@ public:
         systems::modifier_system(ecs_world_, game_data_->modifiers());
         systems::stats_system(ecs_world_, &game_data_->modifiers());
         systems::ability_system(ecs_world_, dt);  // mana regeneration, ability cooldowns
+        systems::income_system(ecs_world_, *game_data_, ticks_simulated_ + 1, dt);  // passive gold (paid on the tick that completes each interval)
 
         // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
         // grids, then repair the routes that the change broke, before new orders are planned.
@@ -159,6 +161,7 @@ public:
         systems::projectile_collision_system(ecs_world_, spatial_index_, dt, &events_);
         kills_.clear();
         systems::death_system(ecs_world_, &events_, &kills_);
+        systems::bounty_system(ecs_world_, *game_data_, rng_, kills_, &events_);  // last-hit gold
 
         ++ticks_simulated_;
     }

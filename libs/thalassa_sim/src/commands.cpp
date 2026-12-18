@@ -1,6 +1,7 @@
 #include "thalassa/sim/commands.hpp"
 
 #include "thalassa/sim/abilities.hpp"
+#include "thalassa/sim/economy.hpp"
 
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/sim/components.hpp"
@@ -43,7 +44,7 @@ Entity create_obstacle(World& world, const Command& cmd) {
                     return e;
 }
 
-Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd) {
+Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd, const GameData* data) {
     const Entity e = world.create_entity();
     world.emplace<components::Position>(e, components::Position{cmd.position});
     world.emplace<components::Owner>(e, components::Owner{cmd.owner});
@@ -74,6 +75,10 @@ Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd
         any = any || def.abilities[i] != 0;
     }
     if (any) world.emplace<components::Abilities>(e, slots);
+    // A player's first hero opens their wallet (start gold).
+    if (def.kind == static_cast<std::uint32_t>(components::UnitKind::Hero) && cmd.owner.is_valid() && data != nullptr) {
+        (void)ensure_wallet(world, cmd.owner, cmd.team, data->economy().start_gold);
+    }
     return e;
 }
 }  // namespace
@@ -101,7 +106,7 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                                          ? context->data->unit(cmd.unit_type)
                                          : nullptr;
                 if (def != nullptr) {
-                    spawned.push_back(create_unit_from_def(world, *def, cmd));
+                    spawned.push_back(create_unit_from_def(world, *def, cmd, context->data));
                     break;
                 }
                 const Entity e = world.create_entity();

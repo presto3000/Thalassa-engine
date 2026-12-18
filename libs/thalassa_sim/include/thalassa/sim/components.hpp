@@ -171,6 +171,17 @@ struct Abilities {
 };
 static_assert(sizeof(Abilities) == 32, "Abilities must have no implicit padding");
 
+// A player's gold (E2). One entity per player that has a hero, created when the player's first hero spawns. `team`
+// is copied at creation so team bounties can find the allied wallets. `earned` is the lifetime total (net worth
+// bookkeeping for assists later). Gold is whole numbers.
+struct Wallet {
+    std::uint32_t player = 0xFFFFFFFFu;
+    std::int32_t team = -1;
+    std::int32_t gold = 0;
+    std::uint32_t earned = 0;
+};
+static_assert(sizeof(Wallet) == 16, "Wallet must have no implicit padding");
+
 // One active effect on a unit (poison, slow, stun, buff ...). Every effect instance is its own entity (no
 // Position, just this), so it is saved in snapshots, ordered deterministically and found by ordinary queries.
 // What the effect DOES comes from the data table entry `def` (ModifierDef in modifiers.hpp); this struct holds

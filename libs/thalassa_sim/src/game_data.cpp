@@ -12,7 +12,7 @@ using core::Scalar;
 namespace {
 
 constexpr std::uint32_t kDataMagic = 0x44474854u;  // "THGD"
-constexpr std::uint32_t kDataFormat = 2;
+constexpr std::uint32_t kDataFormat = 3;
 constexpr std::size_t kMaxNameBytes = 256;
 constexpr std::uint64_t kMaxEntries = 100000;
 
@@ -31,6 +31,7 @@ bool valid(const UnitDef& u) {
         return false;
     }
     if (u.attack_kind < kNoAttackProfile || u.attack_kind > components::AttackProfile::kRanged) return false;
+    if (u.bounty_min < 0 || u.bounty_max < u.bounty_min || u.team_bounty < 0) return false;
     if (!ok(u.max_mana) || !ok(u.mana_regen_per_second) || u.max_mana < 0.0) return false;
     return true;
 }
@@ -112,8 +113,13 @@ std::uint64_t fnv1a(std::span<const std::byte> data) {
 }  // namespace
 
 std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, ModifierCatalog modifiers,
-                                                 std::vector<AbilityDef> abilities) {
+                                                 std::vector<AbilityDef> abilities, EconomyRules economy) {
     auto data = std::shared_ptr<GameData>(new GameData());
+    if (economy.start_gold < 0 || economy.income_gold < 0 || !std::isfinite(economy.income_interval_seconds) ||
+        !(economy.income_interval_seconds > 0.0)) {
+        return nullptr;
+    }
+    data->economy_ = economy;
     for (AbilityDef& a : abilities) {
         if (!valid(a)) return nullptr;
         if (!data->abilities_.emplace(a.id, std::move(a)).second) return nullptr;
@@ -144,6 +150,9 @@ std::vector<std::byte> GameData::serialize() const {
     core::serialization::ByteWriter w;
     w.write_u32(kDataMagic);
     w.write_u32(kDataFormat);
+    w.write_pod(economy_.start_gold);
+    w.write_pod(economy_.income_gold);
+    w.write_pod(economy_.income_interval_seconds);
     w.write_u64(units_.size());
     for (const auto& [id, u] : units_) {
         w.write_u32(u.id);
@@ -160,6 +169,9 @@ std::vector<std::byte> GameData::serialize() const {
         w.write_pod(u.attack_kind);
         w.write_pod(u.attack_windup_seconds);
         w.write_pod(u.projectile_speed);
+        w.write_pod(u.bounty_min);
+        w.write_pod(u.bounty_max);
+        w.write_pod(u.team_bounty);
         w.write_pod(u.max_mana);
         w.write_pod(u.mana_regen_per_second);
         for (const std::uint32_t a : u.abilities) w.write_u32(a);
@@ -205,6 +217,10 @@ std::vector<std::byte> GameData::serialize() const {
 std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte> bytes) {
     SafeReader r(bytes);
     if (r.pod<std::uint32_t>() != kDataMagic || r.pod<std::uint32_t>() != kDataFormat) return nullptr;
+    EconomyRules economy;
+    economy.start_gold = r.pod<std::int32_t>();
+    economy.income_gold = r.pod<std::int32_t>();
+    economy.income_interval_seconds = r.pod<Scalar>();
     std::vector<UnitDef> units;
     const std::uint64_t unit_count = r.pod<std::uint64_t>();
     if (!r.good || unit_count > kMaxEntries) return nullptr;
@@ -224,6 +240,9 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
         u.attack_kind = r.pod<std::int32_t>();
         u.attack_windup_seconds = r.pod<Scalar>();
         u.projectile_speed = r.pod<Scalar>();
+        u.bounty_min = r.pod<std::int32_t>();
+        u.bounty_max = r.pod<std::int32_t>();
+        u.team_bounty = r.pod<std::int32_t>();
         u.max_mana = r.pod<Scalar>();
         u.mana_regen_per_second = r.pod<Scalar>();
         for (std::uint32_t& a : u.abilities) a = r.pod<std::uint32_t>();
@@ -281,7 +300,7 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
         catalog.add(d);
     }
     if (!r.good || r.offset != bytes.size()) return nullptr;  // short, or trailing garbage
-    return create(std::move(units), std::move(catalog), std::move(abilities));
+    return create(std::move(units), std::move(catalog), std::move(abilities), economy);
 }
 
 const std::shared_ptr<const GameData>& GameData::builtin() {
@@ -294,6 +313,7 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.max_health = 140.0; u.attack_damage = 14.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 0.9;
         u.armor = 2.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
         u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.25;
+        u.bounty_min = u.bounty_max = 133;  // hero: 125 + 8 x level 1 (levels arrive with E3)
         u.max_mana = 100.0; u.mana_regen_per_second = 1.0; u.abilities[0] = kAbilityWarCry; u.abilities[1] = kAbilityHammer;
         units.push_back(u);
 
@@ -302,6 +322,7 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.max_health = 90.0; u.attack_damage = 11.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
         u.armor = 0.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
         u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.3; u.projectile_speed = 30.0;
+        u.bounty_min = u.bounty_max = 133;
         u.max_mana = 150.0; u.mana_regen_per_second = 1.5;
         u.abilities[0] = kAbilityFireBolt; u.abilities[1] = kAbilityFrostNova; u.abilities[2] = kAbilityPoisonDart;
         units.push_back(u);
@@ -310,6 +331,20 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.id = kUnitScout; u.name = "scout"; u.kind = static_cast<std::uint32_t>(components::UnitKind::Hero);
         u.max_health = 100.0; u.attack_damage = 12.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 0.8;
         u.radius = 0.5; u.move_speed = 8.0;
+        units.push_back(u);
+
+        u = {};
+        u.id = kUnitMeleeCreep; u.name = "melee creep"; u.kind = static_cast<std::uint32_t>(components::UnitKind::LaneCreep);
+        u.max_health = 550.0; u.attack_damage = 21.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 1.0;
+        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 34; u.bounty_max = 39;
+        u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.4;
+        units.push_back(u);
+
+        u = {};
+        u.id = kUnitRangedCreep; u.name = "ranged creep"; u.kind = static_cast<std::uint32_t>(components::UnitKind::LaneCreep);
+        u.max_health = 300.0; u.attack_damage = 25.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
+        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 43; u.bounty_max = 52;
+        u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.5; u.projectile_speed = 30.0;
         units.push_back(u);
 
         std::vector<AbilityDef> abilities;
@@ -347,7 +382,7 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         a.modifier = kModStun; a.modifier_seconds = 2.0;
         abilities.push_back(a);
 
-        return GameData::create(std::move(units), builtin_catalog(), std::move(abilities));
+        return GameData::create(std::move(units), builtin_catalog(), std::move(abilities), EconomyRules{});
     }();
     return data;
 }
