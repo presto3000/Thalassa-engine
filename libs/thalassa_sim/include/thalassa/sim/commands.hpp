@@ -9,6 +9,7 @@
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/core/types.hpp"
 #include "thalassa/sim/events.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/placement.hpp"
 
 namespace thalassa::core::ecs {
@@ -186,6 +187,19 @@ struct Command {
         return c;
     }
 
+    // A unit created from a GameData definition (stats, defenses, attack, radius all come from the UnitDef; only
+    // position, owner and team are given here). Needs a CommandContext with game data; otherwise it is ignored.
+    [[nodiscard]] static Command spawn_from_def(std::uint32_t unit_def_id, core::math::Vec3 spawn_position,
+                                                 core::PlayerId owner_player, std::int32_t team_id) {
+        Command c;
+        c.type = Type::SpawnUnit;
+        c.position = spawn_position;
+        c.unit_type = unit_def_id;
+        c.owner = owner_player;
+        c.team = team_id;
+        return c;
+    }
+
     // A client's spawn REQUEST: only unit type and position matter; the server
     // fills in owner, team and all stats.
     [[nodiscard]] static Command request_spawn(std::uint32_t requested_unit_type, core::math::Vec3 spawn_position) {
@@ -275,6 +289,7 @@ struct CommandContext {
     const nav::NavMap* map = nullptr;
     PlacementRules rules{};
     EventBuffer* events = nullptr;
+    const GameData* data = nullptr;  // unit / modifier definitions (null = built-in modifiers, no spawning from defs)
     core::Scalar tick_duration_seconds = 1.0 / 60.0;  // for converting seconds to ticks (modifier durations)
 };
 [[nodiscard]] std::vector<core::ecs::Entity> apply_commands(core::ecs::World& world,

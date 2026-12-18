@@ -143,6 +143,17 @@ struct Stats {
     std::uint32_t reserved_ = 0;
 };
 
+// What a unit IS in game terms: which UnitDef (GameData) it was created from and its kind (hero, creep, ...).
+// Rules key off `kind` (deny threshold, bounties, XP); presentation maps `def_id` to a mesh. Absent on units that
+// were spawned with explicit stats (tests, legacy commands).
+enum class UnitKind : std::uint32_t { Unknown = 0, Hero = 1, LaneCreep = 2, NeutralCreep = 3, Building = 4, Summon = 5 };
+
+struct UnitInfo {
+    std::uint32_t def_id = 0;
+    std::uint32_t kind = 0;  // UnitKind
+};
+static_assert(sizeof(UnitInfo) == 8, "UnitInfo must have no implicit padding");
+
 // One active effect on a unit (poison, slow, stun, buff ...). Every effect instance is its own entity (no
 // Position, just this), so it is saved in snapshots, ordered deterministically and found by ordinary queries.
 // What the effect DOES comes from the data table entry `def` (ModifierDef in modifiers.hpp); this struct holds

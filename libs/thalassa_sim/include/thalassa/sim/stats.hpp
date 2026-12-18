@@ -2,6 +2,8 @@
 
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/modifiers.hpp"
+#include "thalassa/sim/modifiers.hpp"
 
 // Derived stats (architecture step A1).
 //
@@ -12,7 +14,8 @@
 namespace thalassa::sim {
 
 // The unit's current stats computed from its base components right now.
-[[nodiscard]] components::Stats derive_stats(const core::ecs::World& world, core::ecs::Entity e);
+[[nodiscard]] components::Stats derive_stats(const core::ecs::World& world, core::ecs::Entity e,
+                                             const ModifierCatalog* catalog = nullptr);
 
 // The cached Stats for this tick if stats_system has produced one, otherwise derive_stats(). Always valid.
 [[nodiscard]] components::Stats get_stats(const core::ecs::World& world, core::ecs::Entity e);
@@ -22,7 +25,7 @@ namespace thalassa::sim {
 
 namespace systems {
 // Refreshes components::Stats for every damageable / fighting unit. Runs once per tick, after commands.
-void stats_system(core::ecs::World& world);
+void stats_system(core::ecs::World& world, const ModifierCatalog* catalog = nullptr);
 }  // namespace systems
 
 }  // namespace thalassa::sim

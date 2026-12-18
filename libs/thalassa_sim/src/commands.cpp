@@ -40,6 +40,30 @@ Entity create_obstacle(World& world, const Command& cmd) {
                 }
                     return e;
 }
+
+Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd) {
+    const Entity e = world.create_entity();
+    world.emplace<components::Position>(e, components::Position{cmd.position});
+    world.emplace<components::Owner>(e, components::Owner{cmd.owner});
+    world.emplace<components::Team>(e, components::Team{cmd.team});
+    world.emplace<components::Health>(e, components::Health{def.max_health, def.max_health});
+    world.emplace<components::CombatStats>(
+        e, components::CombatStats{def.attack_damage, def.attack_range, def.attack_cooldown_seconds, 0.0});
+    if (def.armor != 0.0 || def.magic_resist != 0.0) {
+        world.emplace<components::Defense>(e, components::Defense{def.armor, def.magic_resist});
+    }
+    if (def.radius > 0.0) world.emplace<components::Radius>(e, components::Radius{def.radius});
+    if (def.attack_kind != kNoAttackProfile) {
+        components::AttackProfile profile;
+        profile.kind = def.attack_kind;
+        profile.windup_seconds = def.attack_windup_seconds;
+        profile.projectile_speed = def.projectile_speed;
+        world.emplace<components::AttackProfile>(e, profile);
+        world.emplace<components::AttackState>(e, components::AttackState{});
+    }
+    world.emplace<components::UnitInfo>(e, components::UnitInfo{def.id, def.kind});
+    return e;
+}
 }  // namespace
 
 std::vector<Entity> apply_commands(World& world, const std::vector<Command>& commands,
@@ -49,6 +73,15 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
     for (const Command& cmd : commands) {
         switch (cmd.type) {
             case Command::Type::SpawnUnit: {
+                // A unit_type that names a GameData definition spawns from it (the explicit stat fields are ignored);
+                // unit_type 0 / unknown keeps the explicit-stats behavior (tests, legacy server templates).
+                const UnitDef* def = (cmd.unit_type != 0 && context != nullptr && context->data != nullptr)
+                                         ? context->data->unit(cmd.unit_type)
+                                         : nullptr;
+                if (def != nullptr) {
+                    spawned.push_back(create_unit_from_def(world, *def, cmd));
+                    break;
+                }
                 const Entity e = world.create_entity();
                 world.emplace<components::Position>(e, components::Position{cmd.position});
                 world.emplace<components::Owner>(e, components::Owner{cmd.owner});
@@ -118,7 +151,7 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
             }
             case Command::Type::ApplyModifier: {
                 const core::Scalar dt = context != nullptr ? context->tick_duration_seconds : 1.0 / 60.0;
-                (void)apply_modifier(world, builtin_catalog(),
+                (void)apply_modifier(world, context != nullptr && context->data != nullptr ? context->data->modifiers() : builtin_catalog(),
                                      ModifierApplication{cmd.entity, cmd.target, cmd.unit_type,
                                                          cmd.speed > 0.0 && cmd.speed < 1.0e5 ? cmd.speed : 0.0},
                                      dt);
