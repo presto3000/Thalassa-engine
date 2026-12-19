@@ -26,6 +26,8 @@ struct Kill {
     std::int32_t killer_team = -1;
     core::PlayerId killer_player{};
     bool denied = false;
+    std::uint32_t victim_def = 0;   // UnitInfo::def_id of the victim (0 = made without a UnitDef): bounty / XP lookup
+    std::uint32_t victim_kind = 0;  // UnitInfo::kind (the victim is gone by the time the economy reads this)
     core::math::Vec3 position{0.0, 0.0, 0.0};
 };
 

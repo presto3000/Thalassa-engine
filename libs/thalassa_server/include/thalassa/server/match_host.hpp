@@ -35,12 +35,15 @@ public:
     // MatchId from a destroyed match is detectably invalid (has_match()
     // returns false) rather than silently aliasing a later match, the
     // same generation-safety idea as core::ecs::Entity.
-    // `nav_map` (optional) is the match's shared, read-only navigation map.
+    // `nav_map` (optional) is the match's shared, read-only navigation map; `game_data` (optional, default
+    // GameData::builtin()) its unit and effect definitions.
     [[nodiscard]] core::MatchId create_match(std::uint64_t rng_seed,
-                                             std::shared_ptr<const sim::nav::NavMap> nav_map = nullptr) {
+                                             std::shared_ptr<const sim::nav::NavMap> nav_map = nullptr,
+                                             std::shared_ptr<const sim::GameData> game_data = nullptr) {
         const core::MatchId id{next_id_++};
         const auto it = matches_.emplace(id.value(), Match{sim::SimWorld(rng_seed), sim::CommandLog{}, core::SimTick{0}}).first;
         if (nav_map != nullptr) it->second.world.set_nav_map(std::move(nav_map));
+        if (game_data != nullptr) it->second.world.set_game_data(std::move(game_data));
         return id;
     }
 

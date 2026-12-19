@@ -6,6 +6,7 @@
 
 #include "thalassa/core/serialization/byte_stream.hpp"
 #include "thalassa/sim/commands.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/sim_world.hpp"
 
@@ -31,7 +32,7 @@
 namespace thalassa::sim {
 
 inline constexpr std::uint32_t kReplayMagic = 0x50525448;  // "HTRP"
-inline constexpr std::uint32_t kReplayVersion = 10;  // v2: Command carries attack kind/windup/projectile speed; v3: + unit_type; v4: + radius; v5: + embedded NavMap; v6: Command::target (AttackTarget); v7: Command::half_y (obstacles); v8: world checksums include kill credit; v9: ... and Defense / projectile damage type; v10: modifiers + Command::ApplyModifier (older checkpoints do not match)
+inline constexpr std::uint32_t kReplayVersion = 13;  // v2: Command carries attack kind/windup/projectile speed; v3: + unit_type; v4: + radius; v5: + embedded NavMap; v6: Command::target (AttackTarget); v7: Command::half_y (obstacles); v8: world checksums include kill credit; v9: ... and Defense / projectile damage type; v10: modifiers + Command::ApplyModifier; v11: embedded GameData; v12: abilities in GameData + Command::CastAbility; v13: wallets, bounty/economy data (older checkpoints do not match)
 
 // FNV-1a 64 over the complete serialized world state (save_world bytes).
 [[nodiscard]] std::uint64_t world_checksum(const SimWorld& world);
@@ -52,6 +53,8 @@ struct ReplayRecording {
     // Navigation map the match ran on (null = no pathfinding). Embedded in the
     // file so playback never depends on external map assets.
     std::shared_ptr<const nav::NavMap> nav_map;
+    // The content (units, status effects) the match ran on. Always embedded; null means GameData::builtin().
+    std::shared_ptr<const GameData> game_data;
 
     void serialize(core::serialization::ByteWriter& writer) const;
     // Returns false on bad magic/version or an unreadable embedded nav map
@@ -72,6 +75,8 @@ public:
     // Installs the match's navigation map and stores it in the recording.
     // Must be called before the first tick (see SimWorld::set_nav_map).
     void set_nav_map(std::shared_ptr<const nav::NavMap> map);
+    // Installs the match's content and stores it in the recording. Must be called before the first tick.
+    void set_game_data(std::shared_ptr<const GameData> data);
 
     // Applies `command` to the world IMMEDIATELY (so the caller gets the
     // spawned Entity handle back right away, which an engine integration

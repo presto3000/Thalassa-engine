@@ -9,6 +9,9 @@ add_executable(thalassa_sim_tests
     kill_credit_tests.cpp
     damage_tests.cpp
     modifier_tests.cpp
+    game_data_tests.cpp
+    ability_tests.cpp
+    economy_tests.cpp
     nav_tests.cpp
     nav_movement_tests.cpp
     nav_debug_tests.cpp

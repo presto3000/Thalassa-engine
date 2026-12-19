@@ -60,7 +60,7 @@ void write_command(WireWriter& w, const sim::Command& c) {
 bool read_command(WireReader& r, sim::Command& out) {
     sim::Command c;
     const std::uint8_t type = r.u8();
-    if (type > static_cast<std::uint8_t>(sim::Command::Type::ApplyModifier)) return false;
+    if (type > static_cast<std::uint8_t>(sim::Command::Type::CastAbility)) return false;
     c.type = static_cast<sim::Command::Type>(type);
     const std::uint32_t index = r.u32();
     const std::uint32_t generation = r.u32();
@@ -115,6 +115,7 @@ std::vector<std::byte> encode(const HelloMsg& m) {
     w.u32(m.version);
     w.u32(m.match_id);
     w.u64(m.nav_hash);
+    w.u64(m.data_hash);
     return w.take();
 }
 
@@ -142,6 +143,7 @@ std::vector<std::byte> encode(const WelcomeMsg& m) {
     w.f64(m.tick_duration_seconds);
     w.u64(m.server_tick);
     w.u64(m.nav_hash);
+    w.u64(m.data_hash);
     return w.take();
 }
 
@@ -171,6 +173,7 @@ std::optional<HelloMsg> decode_hello(std::span<const std::byte> message) {
     m.version = r.u32();
     m.match_id = r.u32();
     m.nav_hash = r.u64();
+    m.data_hash = r.u64();
     return finish(r, m);
 }
 
@@ -194,6 +197,7 @@ std::optional<WelcomeMsg> decode_welcome(std::span<const std::byte> message) {
     m.tick_duration_seconds = r.f64();
     m.server_tick = r.u64();
     m.nav_hash = r.u64();
+    m.data_hash = r.u64();
     if (r.ok() && !(finite(m.tick_duration_seconds) && m.tick_duration_seconds > 0.0)) return std::nullopt;
     return finish(r, m);
 }
@@ -202,7 +206,7 @@ std::optional<RejectMsg> decode_reject(std::span<const std::byte> message) {
     WireReader r(message);
     if (!expect_type(r, MessageType::Reject)) return std::nullopt;
     const std::uint8_t reason = r.u8();
-    if (reason < 1 || reason > 4) return std::nullopt;
+    if (reason < 1 || reason > 5) return std::nullopt;
     RejectMsg m;
     m.reason = static_cast<RejectReason>(reason);
     return finish(r, m);

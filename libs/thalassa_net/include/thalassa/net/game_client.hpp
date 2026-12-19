@@ -9,6 +9,7 @@
 #include "thalassa/net/protocol.hpp"
 #include "thalassa/net/reliable_channel.hpp"
 #include "thalassa/net/transport.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/commands.hpp"
 
@@ -47,6 +48,9 @@ struct ClientConfig {
     // The match's navigation map (null = none). Its hash goes in Hello; the server
     // rejects the join with NavMismatch if it differs from the match's.
     std::shared_ptr<const sim::nav::NavMap> nav_map;
+    // The game's content (null = GameData::builtin()). Its hash goes in Hello; the server rejects the join with
+    // DataMismatch if it differs from the server's.
+    std::shared_ptr<const sim::GameData> game_data;
 };
 
 enum class ClientState : std::uint8_t {
@@ -97,6 +101,9 @@ public:
 private:
     void handle_message(const ChannelMessage& message, double now);
     void advance_prediction(double now);
+    [[nodiscard]] std::uint64_t own_data_hash() const {
+        return config_.game_data ? config_.game_data->hash() : sim::GameData::builtin()->hash();
+    }
 
     ITransport& transport_;
     PeerId server_;

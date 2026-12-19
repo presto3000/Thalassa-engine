@@ -9,6 +9,7 @@
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/core/types.hpp"
 #include "thalassa/sim/events.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/placement.hpp"
 
 namespace thalassa::core::ecs {
@@ -51,6 +52,8 @@ struct Command {
                          // otherwise nothing is created and a BuildingRejected event is emitted
         ApplyModifier,   // `entity` gets modifier `unit_type` (a ModifierDef id) from `target` (the source, optional)
                          // for `speed` seconds (0 = the modifier's default length). Server-issued only.
+        CastAbility,     // `entity` casts ability slot `unit_type` (0..3) aimed at `target` and/or `position`;
+                         // the simulation checks legality when it runs (see abilities.hpp)
     };
 
     Type type = Type::MoveTo;
@@ -154,6 +157,17 @@ struct Command {
         c.speed = seconds;
         return c;
     }
+    [[nodiscard]] static Command cast_ability(core::ecs::Entity caster, std::uint32_t slot,
+                                               core::ecs::Entity target_unit = {},
+                                               core::math::Vec3 aim_point = {0.0, 0.0, 0.0}) {
+        Command c;
+        c.type = Type::CastAbility;
+        c.entity = caster;
+        c.unit_type = slot;
+        c.target = target_unit;
+        c.position = aim_point;
+        return c;
+    }
     [[nodiscard]] static Command remove_obstacle(core::ecs::Entity obstacle) {
         Command c;
         c.type = Type::RemoveObstacle;
@@ -183,6 +197,19 @@ struct Command {
     [[nodiscard]] Command with_radius(core::Scalar meters) const {
         Command c = *this;
         c.radius = meters;
+        return c;
+    }
+
+    // A unit created from a GameData definition (stats, defenses, attack, radius all come from the UnitDef; only
+    // position, owner and team are given here). Needs a CommandContext with game data; otherwise it is ignored.
+    [[nodiscard]] static Command spawn_from_def(std::uint32_t unit_def_id, core::math::Vec3 spawn_position,
+                                                 core::PlayerId owner_player, std::int32_t team_id) {
+        Command c;
+        c.type = Type::SpawnUnit;
+        c.position = spawn_position;
+        c.unit_type = unit_def_id;
+        c.owner = owner_player;
+        c.team = team_id;
         return c;
     }
 
@@ -275,6 +302,7 @@ struct CommandContext {
     const nav::NavMap* map = nullptr;
     PlacementRules rules{};
     EventBuffer* events = nullptr;
+    const GameData* data = nullptr;  // unit / modifier definitions (null = built-in modifiers, no spawning from defs)
     core::Scalar tick_duration_seconds = 1.0 / 60.0;  // for converting seconds to ticks (modifier durations)
 };
 [[nodiscard]] std::vector<core::ecs::Entity> apply_commands(core::ecs::World& world,

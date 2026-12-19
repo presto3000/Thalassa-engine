@@ -86,6 +86,10 @@ void ReplayRecording::serialize(ByteWriter& w) const {
     } else {
         w.write_u32(0);
     }
+    {
+        const std::vector<std::byte> blob = (game_data != nullptr ? game_data : GameData::builtin())->serialize();
+        w.write_pod_array(std::span<const std::byte>(blob));
+    }
     w.write_u64(checkpoints.size());
     for (const auto& cp : checkpoints) {
         w.write_u64(cp.tick);
@@ -121,6 +125,16 @@ bool ReplayRecording::deserialize(ByteReader& r) {
         nav_map = nav::NavMap::deserialize(blob);
         if (nav_map == nullptr) return false;
     }
+    game_data.reset();
+    {
+        if (r.remaining() < sizeof(std::uint64_t)) return false;
+        const std::uint64_t len = r.read_u64();
+        if (len > r.remaining()) return false;
+        std::vector<std::byte> blob(static_cast<std::size_t>(len));
+        if (len != 0) r.read_bytes(blob.data(), blob.size());
+        game_data = GameData::deserialize(blob);
+        if (game_data == nullptr) return false;
+    }
     const std::uint64_t cp_count = r.read_u64();
     checkpoints.clear();
     checkpoints.reserve(cp_count);
@@ -147,6 +161,7 @@ ReplayRecorder::ReplayRecorder(std::uint64_t seed, core::Scalar tick_duration_se
     rec_.seed = seed;
     rec_.tick_duration_seconds = tick_duration_seconds;
     rec_.checkpoint_interval = checkpoint_interval;
+    rec_.game_data = sim_.game_data();
 }
 
 void ReplayRecorder::step(const std::vector<Command>& commands) {
@@ -158,6 +173,11 @@ void ReplayRecorder::step(const std::vector<Command>& commands) {
     }
 }
 
+void ReplayRecorder::set_game_data(std::shared_ptr<const GameData> data) {
+    sim_.set_game_data(data);
+    rec_.game_data = sim_.game_data();
+}
+
 void ReplayRecorder::set_nav_map(std::shared_ptr<const nav::NavMap> map) {
     sim_.set_nav_map(map);
     rec_.nav_map = std::move(map);
@@ -165,7 +185,8 @@ void ReplayRecorder::set_nav_map(std::shared_ptr<const nav::NavMap> map) {
 
 std::vector<core::ecs::Entity> ReplayRecorder::submit(const Command& command) {
     rec_.commands.add(sim_.ticks_simulated(), command);
-    return apply_commands(sim_.world(), {command});
+    const CommandContext context = sim_.command_context();
+    return apply_commands(sim_.world(), {command}, &context);
 }
 
 ReplayRecording ReplayRecorder::finish() const {
@@ -226,6 +247,7 @@ void ReplayPlayer::restart() {
     sim_->set_events_enabled(true);
     sim_->set_tick_duration_seconds(rec_.tick_duration_seconds);
     if (rec_.nav_map != nullptr) sim_->set_nav_map(rec_.nav_map);
+    if (rec_.game_data != nullptr) sim_->set_game_data(rec_.game_data);
     tick_accumulator_ = 0.0;
     desynced_ = false;
 }

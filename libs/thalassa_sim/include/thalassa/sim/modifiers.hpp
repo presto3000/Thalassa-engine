@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <string>
 
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/core/types.hpp"
@@ -17,7 +18,7 @@
 //   - periodic damage goes through apply_damage(), so a poison kill credits the caster (gold, XP, deny rules).
 // Time is in integer ticks, instances are processed in entity order: deterministic, saved in snapshots.
 //
-// The catalog is built in for now (builtin_catalog()); step A3 moves it into the shared, hashed GameData.
+// The match's catalog lives in GameData (game_data.hpp), shared and hashed; builtin_catalog() is the default one.
 namespace thalassa::sim {
 
 enum StateFlag : std::uint32_t {
@@ -38,7 +39,7 @@ enum class DispelLevel : std::uint8_t { None, Basic, Strong };
 
 struct ModifierDef {
     std::uint32_t id = 0;
-    const char* name = "";
+    std::string name;
     core::Scalar duration_seconds = 0.0;  // default length (an application may override it)
     Stacking stacking = Stacking::Refresh;
     std::int32_t max_stacks = 1;
@@ -67,6 +68,8 @@ public:
         return it == defs_.end() ? nullptr : &it->second;
     }
     [[nodiscard]] std::size_t size() const noexcept { return defs_.size(); }
+    // All definitions in id order (for hashing and serialization).
+    [[nodiscard]] const std::map<std::uint32_t, ModifierDef>& all() const noexcept { return defs_; }
 
 private:
     std::map<std::uint32_t, ModifierDef> defs_;  // ordered: deterministic iteration / hashing

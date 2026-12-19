@@ -19,7 +19,7 @@ using core::ecs::World;
 namespace {
 
 // Base stats + the given modifiers (entities, already in entity order).
-Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modifiers) {
+Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modifiers, const ModifierCatalog& catalog) {
     Stats s;
     if (world.has<CombatStats>(e)) {
         const CombatStats& c = world.get<CombatStats>(e);
@@ -37,7 +37,7 @@ Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modif
     Scalar attack_speed_pct = 0.0;
     for (const Entity me : modifiers) {
         const Modifier& m = world.get<Modifier>(me);
-        const ModifierDef* def = builtin_catalog().find(m.def);
+        const ModifierDef* def = catalog.find(m.def);
         if (def == nullptr) continue;
         const Scalar k = static_cast<Scalar>(m.stacks);
         s.armor += def->armor_add * k;
@@ -67,7 +67,9 @@ std::vector<Entity> modifiers_of(const World& world, Entity target) {
 
 }  // namespace
 
-Stats derive_stats(const World& world, Entity e) { return derive_with(world, e, modifiers_of(world, e)); }
+Stats derive_stats(const World& world, Entity e, const ModifierCatalog* catalog) {
+    return derive_with(world, e, modifiers_of(world, e), catalog != nullptr ? *catalog : builtin_catalog());
+}
 
 Stats get_stats(const World& world, Entity e) {
     if (world.has<Stats>(e)) return world.get<Stats>(e);
@@ -80,7 +82,8 @@ core::Scalar speed_scale(const World& world, Entity e) {
 
 namespace systems {
 
-void stats_system(World& world) {
+void stats_system(World& world, const ModifierCatalog* catalog) {
+    const ModifierCatalog& defs = catalog != nullptr ? *catalog : builtin_catalog();
     // Modifiers grouped by target in one pass (instead of one scan per unit), each list in entity order.
     std::map<std::uint64_t, std::vector<Entity>> by_target;
     std::vector<Entity> all;
@@ -97,7 +100,7 @@ void stats_system(World& world) {
     static const std::vector<Entity> kNone;
     for (const Entity e : units) {
         const auto it = by_target.find((static_cast<std::uint64_t>(e.index()) << 32) | e.generation());
-        const Stats fresh = derive_with(world, e, it == by_target.end() ? kNone : it->second);
+        const Stats fresh = derive_with(world, e, it == by_target.end() ? kNone : it->second, defs);
         if (world.has<Stats>(e)) {
             world.get<Stats>(e) = fresh;
         } else {

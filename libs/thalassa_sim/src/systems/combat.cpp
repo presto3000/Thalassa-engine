@@ -329,6 +329,10 @@ void death_system(World& world, EventBuffer* events, std::vector<Kill>* kills) {
         kill.victim = e;
         kill.victim_team = world.has<Team>(e) ? world.get<Team>(e).id : -1;
         kill.position = where;
+        if (world.has<components::UnitInfo>(e)) {
+            kill.victim_def = world.get<components::UnitInfo>(e).def_id;
+            kill.victim_kind = world.get<components::UnitInfo>(e).kind;
+        }
         if (world.has<components::LastAttacker>(e)) {
             const components::LastAttacker& last = world.get<components::LastAttacker>(e);
             kill.killer = last.attacker;

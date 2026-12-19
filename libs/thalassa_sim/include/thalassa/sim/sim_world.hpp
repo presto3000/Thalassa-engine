@@ -7,7 +7,10 @@
 #include "thalassa/core/ecs/world.hpp"
 #include "thalassa/core/random.hpp"
 #include "thalassa/core/types.hpp"
+#include "thalassa/sim/abilities.hpp"
 #include "thalassa/sim/commands.hpp"
+#include "thalassa/sim/economy.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/events.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
@@ -61,6 +64,28 @@ public:
         nav_map_ = std::move(map);
         planner_ = nav_map_ ? std::make_unique<nav::PathPlanner>(nav_map_) : nullptr;
     }
+    // The match's content: unit definitions and status-effect definitions (game_data.hpp). Match setup like the
+    // nav map: set before the first tick, identical on every peer (the hash goes into snapshots and the
+    // handshake). Defaults to GameData::builtin().
+    void set_game_data(std::shared_ptr<const GameData> data) {
+        game_data_ = data ? std::move(data) : GameData::builtin();
+    }
+    [[nodiscard]] const std::shared_ptr<const GameData>& game_data() const noexcept { return game_data_; }
+    [[nodiscard]] std::uint64_t data_hash() const noexcept { return game_data_->hash(); }
+
+    // Everything apply_commands needs besides the world (map, rules, events, game data). Callers that apply
+    // commands by hand (tests, ReplayRecorder::submit) should pass this so PlaceBuilding / spawn-from-def /
+    // ApplyModifier behave exactly as inside tick().
+    [[nodiscard]] CommandContext command_context() {
+        CommandContext context;
+        context.map = nav_map_.get();
+        context.rules = placement_rules_;
+        context.events = &events_;
+        context.data = game_data_.get();
+        context.tick_duration_seconds = tick_duration_seconds_;
+        return context;
+    }
+
     // Rules PlaceBuilding is checked against. Part of the match setup (not of snapshots): every peer
     // and a replay must use the same values.
     void set_placement_rules(const PlacementRules& rules) noexcept { placement_rules_ = rules; }
@@ -96,17 +121,15 @@ public:
         events_.set_current_tick(ticks_simulated_);
         const core::Scalar dt = tick_duration_seconds_;
 
-        CommandContext context;
-        context.map = nav_map_.get();
-        context.rules = placement_rules_;
-        context.events = &events_;
-        context.tick_duration_seconds = tick_duration_seconds_;
+        const CommandContext context = command_context();
         (void)apply_commands(ecs_world_, commands, &context);
 
         // Effects tick (periodic damage, expiry), then every unit's current stats (base + modifiers) are refreshed,
         // once per tick, before anything reads them.
-        systems::modifier_system(ecs_world_, builtin_catalog());
-        systems::stats_system(ecs_world_);
+        systems::modifier_system(ecs_world_, game_data_->modifiers());
+        systems::stats_system(ecs_world_, &game_data_->modifiers());
+        systems::ability_system(ecs_world_, dt);  // mana regeneration, ability cooldowns
+        systems::income_system(ecs_world_, *game_data_, ticks_simulated_ + 1, dt);  // passive gold (paid on the tick that completes each interval)
 
         // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
         // grids, then repair the routes that the change broke, before new orders are planned.
@@ -138,6 +161,7 @@ public:
         systems::projectile_collision_system(ecs_world_, spatial_index_, dt, &events_);
         kills_.clear();
         systems::death_system(ecs_world_, &events_, &kills_);
+        systems::bounty_system(ecs_world_, *game_data_, rng_, kills_, &events_);  // last-hit gold
 
         ++ticks_simulated_;
     }
@@ -185,6 +209,7 @@ private:
     EventBuffer events_;
     std::vector<Kill> kills_;
     PlacementRules placement_rules_{};
+    std::shared_ptr<const GameData> game_data_ = GameData::builtin();
     std::uint64_t ticks_simulated_ = 0;
     core::Scalar tick_duration_seconds_ = 1.0 / 60.0;
 };

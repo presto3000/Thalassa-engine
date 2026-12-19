@@ -9,6 +9,7 @@
 #include "thalassa/net/reliable_channel.hpp"
 #include "thalassa/net/transport.hpp"
 #include "thalassa/server/match_host.hpp"
+#include "thalassa/sim/game_data.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/replay_recording.hpp"
@@ -62,6 +63,10 @@ struct SpawnArea {
 struct ClientSpawnPolicy {
     bool enabled = false;
     std::vector<UnitTemplate> templates;
+    // UnitDef ids (GameData) clients may spawn. A request naming one of these is stamped with
+    // sim::Command::spawn_from_def: all stats come from the def, never from the client.
+    // Checked after `templates`, so legacy template ids keep working.
+    std::vector<std::uint32_t> unit_defs;
     // If empty, clients may spawn anywhere. If not empty, a request must lie inside an
     // area of the SENDER's team (a team without an area cannot spawn).
     std::vector<SpawnArea> areas;
@@ -118,9 +123,11 @@ public:
 
     // Creates a match. Players join it by id.
     // `nav_map` (optional): clients must present the same map hash to join, and
-    // exported replays embed it.
+    // exported replays embed it. `game_data` likewise (hash checked at join, embedded in replays);
+    // null = GameData::builtin().
     [[nodiscard]] core::MatchId create_match(std::uint64_t rng_seed,
-                                             std::shared_ptr<const sim::nav::NavMap> nav_map = nullptr);
+                                             std::shared_ptr<const sim::nav::NavMap> nav_map = nullptr,
+                                             std::shared_ptr<const sim::GameData> game_data = nullptr);
 
     // Server-authoritative command (e.g. initial spawns), scheduled for
     // `target_tick` (clamped up to the match's next tick if already past).
@@ -147,6 +154,7 @@ private:
     struct MatchState {
         std::uint64_t seed = 0;
         std::shared_ptr<const sim::nav::NavMap> nav_map;
+        std::shared_ptr<const sim::GameData> game_data;
         std::vector<LoggedCommand> history;                 // executed commands, ascending tick, execution order
         std::multimap<std::uint64_t, sim::Command> scheduled;  // future commands (insertion order kept per tick)
         std::uint32_t players_joined = 0;
