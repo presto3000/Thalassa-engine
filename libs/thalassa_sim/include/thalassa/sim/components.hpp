@@ -174,16 +174,22 @@ struct Abilities {
 };
 static_assert(sizeof(Abilities) == 48, "Abilities must have no implicit padding");
 
-// A player's gold (E2). One entity per player that has a hero, created when the player's first hero spawns. `team`
-// is copied at creation so team bounties can find the allied wallets. `earned` is the lifetime total (net worth
-// bookkeeping for assists later). Gold is whole numbers.
+// A player's gold and scoreboard counters (E2/E4). One entity per player that has a hero, created when the player's
+// first hero spawns. `team` is copied at creation so team bounties can find the allied wallets. `earned` is the
+// lifetime gold total. The counters are updated by bounty_system when kills are settled: `hero_kills` (enemy heroes
+// this player last-hit), `deaths` (this player's heroes that died), `last_hits` (enemy non-hero units last-hit) and
+// `denies` (own-team units denied).
 struct Wallet {
     std::uint32_t player = 0xFFFFFFFFu;
     std::int32_t team = -1;
     std::int32_t gold = 0;
     std::uint32_t earned = 0;
+    std::uint32_t hero_kills = 0;
+    std::uint32_t deaths = 0;
+    std::uint32_t last_hits = 0;
+    std::uint32_t denies = 0;
 };
-static_assert(sizeof(Wallet) == 16, "Wallet must have no implicit padding");
+static_assert(sizeof(Wallet) == 32, "Wallet must have no implicit padding");
 
 // Experience and level of a hero (E3). Created with the hero (level 1, one skill point); changed only by
 // grant_xp (economy.hpp). Level-up growth is applied to the base components (Health.max, CombatStats, Defense,

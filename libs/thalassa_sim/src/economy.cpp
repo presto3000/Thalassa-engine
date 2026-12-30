@@ -66,6 +66,21 @@ void income_system(World& world, const GameData& data, std::uint64_t tick, core:
 void bounty_system(World& world, const GameData& data, core::Rng& rng, const std::vector<Kill>& kills,
                    EventBuffer* events) {
     for (const Kill& k : kills) {
+        // Scoreboard counters first: they do not depend on there being a bounty.
+        const bool hero_victim = k.victim_kind == static_cast<std::uint32_t>(components::UnitKind::Hero);
+        if (hero_victim && k.victim_player.is_valid()) {
+            const Entity vw = find_wallet(world, k.victim_player);
+            if (vw.is_valid()) ++world.get<components::Wallet>(vw).deaths;
+        }
+        if (k.killer_team >= 0 && k.killer_player.is_valid()) {
+            const Entity kw = find_wallet(world, k.killer_player);
+            if (kw.is_valid()) {
+                components::Wallet& w = world.get<components::Wallet>(kw);
+                if (k.denied) ++w.denies;
+                else if (hero_victim) ++w.hero_kills;
+                else ++w.last_hits;
+            }
+        }
         if (k.denied || k.victim_def == 0 || k.killer_team < 0 || k.killer_team == k.victim_team) continue;
         const UnitDef* def = data.unit(k.victim_def);
         if (def == nullptr) continue;

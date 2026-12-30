@@ -11,6 +11,7 @@
 #include "thalassa/net/protocol.hpp"
 #include "thalassa/server/game_server.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/player_view.hpp"
 #include "thalassa/sim/replay_recording.hpp"
 
 using namespace thalassa;
@@ -848,4 +849,103 @@ TEST_CASE("abilities: clients cast over the network; cheats are rejected; replay
     sim::ReplayPlayer player(rec);
     while (player.step_tick()) {}
     CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("hud: statuses, scoreboard and economy events reach every client exactly like the replay",
+          "[net][server][hud]") {
+    // A creep that dies to one fire bolt, so the whole kill -> gold -> XP -> level chain happens in the test.
+    std::vector<sim::UnitDef> units;
+    for (const auto& [id, def] : sim::GameData::builtin()->units()) {
+        sim::UnitDef d = def;
+        if (id == sim::kUnitMeleeCreep) d.max_health = 30.0;
+        units.push_back(d);
+    }
+    std::vector<sim::AbilityDef> abilities;
+    for (const auto& [id, a] : sim::GameData::builtin()->abilities()) abilities.push_back(a);
+    const auto data = sim::GameData::create(std::move(units), sim::GameData::builtin()->modifiers(), std::move(abilities));
+    REQUIRE(data != nullptr);
+
+    World w(44, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.15});
+    const MatchId m = w.server->create_match(11, nullptr, data);
+    net::ClientConfig cc;
+    cc.game_data = data;
+    GameClient& a = w.add_client(m, cc);  // player 1, team 0
+    GameClient& b = w.add_client(m, cc);  // player 2, team 1
+    a.set_events_enabled(true);
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitArcher, {0.0, 0.0, 0.0}, a.player_id(), 0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitFootman, {90.0, 0.0, 0.0}, b.player_id(), 1));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitMeleeCreep, {8.0, 0.0, 0.0}, PlayerId{9}, 1));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const Entity archer = units_of(a.confirmed_world(), a.player_id()).at(0);
+    const Entity creep = units_of(a.confirmed_world(), PlayerId{9}).at(0);
+
+    // Before anything: 600 gold, level 1, one skill point, nothing learned.
+    sim::PlayerStatus s = a.local_status();
+    CHECK((s.gold >= 600 && s.gold < 610));  // start gold plus a little passive income
+    CHECK(s.level == 1);
+    CHECK(s.skill_points == 1);
+    CHECK(s.abilities[0].learnable);
+    CHECK(s.abilities[0].level == 0);
+
+    REQUIRE(a.issue_command(Command::learn_ability(archer, 0)));
+    // Prediction: the learned level shows up at once, without waiting for the server.
+    for (int i = 0; i < 40; ++i) w.step();
+    const std::uint64_t confirmed_before = core::to_u64(a.confirmed_tick());
+    s = a.local_status();
+    CHECK(s.abilities[0].level == 1);
+    CHECK(s.skill_points == 0);
+    (void)confirmed_before;
+
+    REQUIRE(a.issue_command(Command::cast_ability(archer, 0, creep)));
+    w.run(1.0);
+    REQUIRE(w.settle(m));
+
+    // The kill paid out and everyone agrees, via status and scoreboard.
+    const auto& sw = w.server->host().match_world(m);
+    const double dt = a.confirmed_world().tick_duration_seconds();
+    const sim::PlayerStatus want = sim::player_status(sw.world(), *sw.game_data(), a.player_id(), dt);
+    CHECK(want.gold >= 600 + 34);
+    CHECK(want.xp == 57);
+    CHECK(want.last_hits == 1);
+    for (GameClient* c : {&a, &b}) {
+        const auto board = c->scoreboard();
+        REQUIRE(board.size() == 2);
+        CHECK(board[0].player.value() < board[1].player.value());  // ordered by player id
+        for (const sim::PlayerStatus& row : board) {
+            if (row.player == a.player_id()) {
+                CHECK(row.gold == want.gold);
+                CHECK(row.xp == 57);
+                CHECK(row.last_hits == 1);
+            } else {
+                CHECK(row.gold >= 600);
+                CHECK(row.last_hits == 0);
+            }
+        }
+    }
+    CHECK(a.local_status().gold >= want.gold);  // the predicted world may be a tick or two ahead (passive income)
+    CHECK(b.local_status().gold >= 600);
+
+    // Events: exactly the replay's, including the new economy ones.
+    const std::vector<sim::SimEvent> got = a.drain_events();
+    const sim::ReplayRecording rec = w.server->export_replay(m);
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    const std::vector<sim::SimEvent> expected = player.drain_events();
+    REQUIRE(got.size() == expected.size());
+    std::set<sim::SimEvent::Type> seen;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        CHECK(got[i].type == expected[i].type);
+        CHECK(got[i].tick == expected[i].tick);
+        CHECK(got[i].value == expected[i].value);
+        seen.insert(got[i].type);
+    }
+    CHECK(seen.contains(sim::SimEvent::Type::AbilityLearned));
+    CHECK(seen.contains(sim::SimEvent::Type::AbilityCast));
+    CHECK(seen.contains(sim::SimEvent::Type::UnitDied));
+    CHECK(seen.contains(sim::SimEvent::Type::GoldEarned));
+    CHECK(seen.contains(sim::SimEvent::Type::XpGained));
 }

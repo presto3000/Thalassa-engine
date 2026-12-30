@@ -46,6 +46,17 @@ void fail(EventBuffer* events, Entity caster, CastResult result, std::uint32_t s
 
 }  // namespace
 
+AbilityNumbers ability_numbers(const AbilityDef& def, std::uint32_t level) {
+    const auto up = static_cast<Scalar>(level > 0 ? level - 1 : 0);
+    AbilityNumbers n;
+    n.mana_cost = def.mana_cost + up * def.mana_per_level;
+    n.cooldown_seconds = std::max(0.0, def.cooldown_seconds - up * def.cooldown_reduction_per_level);
+    n.damage = def.damage + up * def.damage_per_level;
+    n.heal = def.heal + up * def.heal_per_level;
+    n.modifier_seconds = def.modifier_seconds > 0.0 ? def.modifier_seconds + up * def.modifier_seconds_per_level : 0.0;
+    return n;
+}
+
 CastResult cast_ability(World& world, const GameData& data, Scalar dt, EventBuffer* events, Entity caster,
                         std::uint32_t slot, Entity target, Vec3 point) {
     const auto refuse = [&](CastResult r) {
@@ -64,13 +75,12 @@ CastResult cast_ability(World& world, const GameData& data, Scalar dt, EventBuff
 
     if (slots.level[slot] == 0) return refuse(CastResult::NotLearned);
     // What this level of the ability costs and does.
-    const auto up = static_cast<Scalar>(slots.level[slot] - 1);
-    const Scalar mana_cost = def->mana_cost + up * def->mana_per_level;
-    const Scalar cooldown = std::max(0.0, def->cooldown_seconds - up * def->cooldown_reduction_per_level);
-    const Scalar damage = def->damage + up * def->damage_per_level;
-    const Scalar heal = def->heal + up * def->heal_per_level;
-    const Scalar modifier_seconds =
-        def->modifier_seconds > 0.0 ? def->modifier_seconds + up * def->modifier_seconds_per_level : 0.0;
+    const AbilityNumbers numbers = ability_numbers(*def, slots.level[slot]);
+    const Scalar mana_cost = numbers.mana_cost;
+    const Scalar cooldown = numbers.cooldown_seconds;
+    const Scalar damage = numbers.damage;
+    const Scalar heal = numbers.heal;
+    const Scalar modifier_seconds = numbers.modifier_seconds;
 
     if ((get_stats(world, caster).state_flags & (kStateStunned | kStateSilenced)) != 0) {
         return refuse(CastResult::Disabled);

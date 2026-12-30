@@ -7,6 +7,7 @@ add_library(thalassa_sim STATIC
     src/modifiers.cpp
     src/abilities.cpp
     src/economy.cpp
+    src/player_view.cpp
     src/game_data.cpp
     src/systems/crowd.cpp
     src/systems/chase.cpp

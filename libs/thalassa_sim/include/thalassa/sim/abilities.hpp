@@ -37,6 +37,16 @@ enum class LearnResult : std::uint8_t {
     HeroLevelTooLow,
 };
 
+// What an ability costs and does at a given level (1 = base values; each level above adds the per-level fields).
+struct AbilityNumbers {
+    core::Scalar mana_cost = 0.0;
+    core::Scalar cooldown_seconds = 0.0;
+    core::Scalar damage = 0.0;
+    core::Scalar heal = 0.0;
+    core::Scalar modifier_seconds = 0.0;  // 0 = the modifier's own default length
+};
+[[nodiscard]] AbilityNumbers ability_numbers(const AbilityDef& def, std::uint32_t level);
+
 // Tries to cast `slot` of `caster`. Pure function of (world, data, arguments): same inputs, same result.
 CastResult cast_ability(core::ecs::World& world, const GameData& data, core::Scalar tick_duration_seconds,
                         EventBuffer* events, core::ecs::Entity caster, std::uint32_t slot,

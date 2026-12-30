@@ -13,6 +13,7 @@ add_executable(thalassa_sim_tests
     ability_tests.cpp
     economy_tests.cpp
     experience_tests.cpp
+    player_view_tests.cpp
     nav_tests.cpp
     nav_movement_tests.cpp
     nav_debug_tests.cpp

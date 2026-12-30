@@ -10,6 +10,7 @@
 #include "thalassa/net/reliable_channel.hpp"
 #include "thalassa/net/transport.hpp"
 #include "thalassa/sim/game_data.hpp"
+#include "thalassa/sim/player_view.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/commands.hpp"
 
@@ -92,6 +93,17 @@ public:
     [[nodiscard]] bool joined() const noexcept { return state_ == ClientState::Joined; }
     [[nodiscard]] const sim::SimWorld& predicted_world() const { return prediction_->predicted_world(); }
     [[nodiscard]] const sim::SimWorld& confirmed_world() const { return prediction_->confirmed_world(); }
+    // HUD / scoreboard queries (see sim/player_view.hpp). The local player's status comes from the PREDICTED world
+    // (own actions show instantly); the scoreboard from the CONFIRMED one (exactly what the server finalized).
+    [[nodiscard]] sim::PlayerStatus local_status() const {
+        return sim::player_status(predicted_world().world(), *predicted_world().game_data(), player_id_,
+                                  predicted_world().tick_duration_seconds());
+    }
+    [[nodiscard]] std::vector<sim::PlayerStatus> scoreboard() const {
+        return sim::all_player_status(confirmed_world().world(), *confirmed_world().game_data(),
+                                      confirmed_world().tick_duration_seconds());
+    }
+
     [[nodiscard]] core::SimTick confirmed_tick() const { return prediction_->confirmed_tick(); }
     [[nodiscard]] core::SimTick predicted_tick() const { return prediction_->predicted_tick(); }
 
