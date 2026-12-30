@@ -72,6 +72,8 @@ Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd
     bool any = false;
     for (std::uint32_t i = 0; i < components::kMaxAbilitySlots; ++i) {
         slots.id[i] = def.abilities[i];
+        // Only heroes (who have Experience) must learn their abilities; everything else has them at level 1.
+        slots.level[i] = (def.abilities[i] != 0 && def.kind != static_cast<std::uint32_t>(components::UnitKind::Hero)) ? 1u : 0u;
         any = any || def.abilities[i] != 0;
     }
     if (any) world.emplace<components::Abilities>(e, slots);
@@ -197,6 +199,12 @@ std::vector<Entity> apply_commands(World& world, const std::vector<Command>& com
                 if (context != nullptr && context->data != nullptr) {
                     (void)cast_ability(world, *context->data, context->tick_duration_seconds, context->events,
                                        cmd.entity, cmd.unit_type, cmd.target, cmd.position);
+                }
+                break;
+            }
+            case Command::Type::LearnAbility: {
+                if (context != nullptr && context->data != nullptr) {
+                    (void)learn_ability(world, *context->data, context->events, cmd.entity, cmd.unit_type);
                 }
                 break;
             }

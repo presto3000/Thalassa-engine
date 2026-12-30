@@ -1,3 +1,4 @@
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -29,11 +30,16 @@ struct Arena {
     void tick(const std::vector<Command>& cmds = {}) { world.tick(SimTick{world.ticks_simulated()}, cmds); }
     void run(int n) { for (int i = 0; i < n; ++i) tick(); }
 
-    Entity spawn(std::uint32_t def, Vec3 p, int team) {
+    // Test shortcut: heroes start with every ability at level 1 unless `learned` is false.
+    Entity spawn(std::uint32_t def, Vec3 p, int team, bool learned = true) {
         const sim::CommandContext context = world.command_context();
         const auto made = sim::apply_commands(
             world.world(), {Command::spawn_from_def(def, p, core::PlayerId{static_cast<std::uint32_t>(team + 1)}, team)},
             &context);
+        if (learned && world.world().has<comp::Abilities>(made.at(0))) {
+            comp::Abilities& slots = world.world().get<comp::Abilities>(made.at(0));
+            for (std::uint32_t i = 0; i < comp::kMaxAbilitySlots; ++i) slots.level[i] = slots.id[i] != 0 ? 1u : 0u;
+        }
         return made.at(0);
     }
     double hp(Entity e) { return world.world().get<comp::Health>(e).current; }
@@ -81,8 +87,8 @@ TEST_CASE("abilities: refusals - range, team, mana, empty slot, dead target", "[
           sim::CastResult::OutOfRange);
     CHECK(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 0, friend_, {}) ==
           sim::CastResult::BadTarget);  // fire bolt hits enemies only
-    CHECK(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 3, far, {}) ==
-          sim::CastResult::BadSlot);
+    CHECK(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 3, Entity{}, at(100, 0)) ==
+          sim::CastResult::OutOfRange);  // slot 3 (meteor) is a point spell; (100, 0) is too far
     CHECK(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 9, far, {}) ==
           sim::CastResult::BadSlot);
     CHECK(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 0, Entity{}, {}) ==
@@ -197,4 +203,106 @@ TEST_CASE("abilities: game data validates and round-trips abilities", "[ability]
     CHECK(sim::GameData::create({}, sim::builtin_catalog(), {ab}) == nullptr);
     ab.target = 1;
     CHECK(sim::GameData::create({u}, sim::builtin_catalog(), {ab}) != nullptr);
+}
+
+TEST_CASE("learning: heroes start with unlearned abilities and learn them with skill points", "[ability][learn]") {
+    Arena a;
+    const Entity hero = a.spawn(sim::kUnitArcher, at(0, 0), 0, /*learned=*/false);
+    const Entity foe = a.spawn(sim::kUnitFootman, at(8, 0), 1);
+    auto& w = a.world.world();
+    const auto& data = *a.world.game_data();
+    CHECK(sim::cast_ability(w, data, 1.0 / 60, nullptr, hero, 0, foe, {}) == sim::CastResult::NotLearned);
+
+    // One skill point at level 1: fire bolt level 1 works, a second point does not exist yet.
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::Ok);
+    CHECK(w.get<comp::Abilities>(hero).level[0] == 1);
+    CHECK(w.get<comp::Experience>(hero).skill_points == 0);
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 1) == sim::LearnResult::NoSkillPoint);
+    CHECK(sim::cast_ability(w, data, 1.0 / 60, nullptr, hero, 0, foe, {}) == sim::CastResult::Ok);
+}
+
+TEST_CASE("learning: hero level gates (basics 1/3/5/7, ultimate 6/12/18) and max level", "[ability][learn]") {
+    Arena a;
+    const Entity hero = a.spawn(sim::kUnitArcher, at(0, 0), 0, false);
+    auto& w = a.world.world();
+    const auto& data = *a.world.game_data();
+    w.get<comp::Experience>(hero).skill_points = 20;
+
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::Ok);               // level 1: hero 1
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::HeroLevelTooLow);  // level 2 needs hero 3
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 3) == sim::LearnResult::HeroLevelTooLow);  // ultimate needs hero 6
+
+    w.get<comp::Experience>(hero).level = 3;
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::Ok);
+    w.get<comp::Experience>(hero).level = 7;
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::Ok);  // 3
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::Ok);  // 4 (needs hero 7)
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 0) == sim::LearnResult::MaxLevel);
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 3) == sim::LearnResult::Ok);  // ultimate 1 at hero 7
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 3) == sim::LearnResult::HeroLevelTooLow);  // 2 needs hero 12
+    CHECK(sim::learn_ability(w, data, nullptr, hero, 9) == sim::LearnResult::BadSlot);
+    CHECK(w.get<comp::Experience>(hero).skill_points == 20 - 5);
+    CHECK(sim::learn_ability(w, data, nullptr, Entity{}, 0) == sim::LearnResult::NoHero);
+}
+
+TEST_CASE("learning: a higher level hits harder, costs more mana and recharges faster", "[ability][learn]") {
+    auto fire = [](std::uint32_t level) {
+        Arena a;
+        const Entity archer = a.spawn(sim::kUnitArcher, at(0, 0), 0);
+        const Entity foe = a.spawn(sim::kUnitScout, at(8, 0), 1);
+        a.world.world().get<comp::Health>(foe).max = a.world.world().get<comp::Health>(foe).current = 1000.0;
+        a.world.world().get<comp::Abilities>(archer).level[0] = level;
+        REQUIRE(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 0, foe, {}) ==
+                sim::CastResult::Ok);
+        return std::tuple{1000.0 - a.hp(foe), 150.0 - a.mana(archer)};
+    };
+    const auto [d1, m1] = fire(1);
+    const auto [d4, m4] = fire(4);
+    CHECK(d1 == 60.0);  // the scout has no magic resistance
+    CHECK(d4 == 60.0 + 90.0);
+    CHECK(m1 == 25.0);
+    CHECK(m4 == 25.0 + 15.0);
+
+    // Frost nova: 8 s, minus 0.5 s per level above the first.
+    Arena a;
+    const Entity archer = a.spawn(sim::kUnitArcher, at(0, 0), 0);
+    a.world.world().get<comp::Abilities>(archer).level[1] = 3;
+    REQUIRE(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, archer, 1, Entity{}, at(5, 0)) ==
+            sim::CastResult::Ok);
+    CHECK(a.world.world().get<comp::Abilities>(archer).cooldown_ticks[1] == 420);  // 7 s
+}
+
+TEST_CASE("learning: units without Experience have their abilities at level 1", "[ability][learn]") {
+    std::vector<sim::UnitDef> units;
+    for (const auto& [id, d] : sim::GameData::builtin()->units()) units.push_back(d);
+    sim::UnitDef sorcerer;
+    sorcerer.id = 400;
+    sorcerer.name = "creep sorcerer";
+    sorcerer.kind = static_cast<std::uint32_t>(comp::UnitKind::NeutralCreep);
+    sorcerer.max_mana = 100.0;
+    sorcerer.abilities[0] = sim::kAbilityFireBolt;
+    units.push_back(sorcerer);
+    std::vector<sim::AbilityDef> abilities;
+    for (const auto& [id, d] : sim::GameData::builtin()->abilities()) abilities.push_back(d);
+    const auto data = sim::GameData::create(std::move(units), sim::GameData::builtin()->modifiers(), std::move(abilities));
+    REQUIRE(data != nullptr);
+    Arena a;
+    a.world.set_game_data(data);
+    const Entity s = a.spawn(400, at(0, 0), 1, /*learned=*/false);
+    const Entity foe = a.spawn(sim::kUnitFootman, at(5, 0), 0);
+    CHECK(a.world.world().get<comp::Abilities>(s).level[0] == 1);
+    CHECK(sim::cast_ability(a.world.world(), *data, 1.0 / 60, nullptr, s, 0, foe, {}) == sim::CastResult::Ok);
+}
+
+TEST_CASE("learning: the learned level survives snapshots", "[ability][learn][replay]") {
+    Arena a;
+    const Entity hero = a.spawn(sim::kUnitArcher, at(0, 0), 0, false);
+    REQUIRE(sim::learn_ability(a.world.world(), *a.world.game_data(), nullptr, hero, 0) == sim::LearnResult::Ok);
+    core::serialization::ByteWriter w;
+    sim::save_world(a.world, w);
+    SimWorld b(1);
+    core::serialization::ByteReader r(w.bytes());
+    sim::load_world(b, r);
+    CHECK(sim::world_checksum(b) == sim::world_checksum(a.world));
+    CHECK(b.world().get<comp::Abilities>(hero).level[0] == 1);
 }

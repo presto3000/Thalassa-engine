@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "thalassa/core/serialization/byte_stream.hpp"
+#include "thalassa/sim/abilities.hpp"
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/damage.hpp"
@@ -112,6 +113,7 @@ TEST_CASE("economy: a hero kill and a spell kill pay the hero bounty", "[economy
     const Entity archer = m.spawn(sim::kUnitArcher, at(0, 0), 0, 1);
     const Entity victim = m.spawn(sim::kUnitFootman, at(8, 0), 1, 2);
     m.world.world().get<comp::Health>(victim).current = 10.0;
+    REQUIRE(sim::learn_ability(m.world.world(), *m.world.game_data(), nullptr, archer, 0) == sim::LearnResult::Ok);
     m.tick({Command::cast_ability(archer, 0, victim)});  // fire bolt
     CHECK(m.gold(1) == 600 + 133);
 }

@@ -47,6 +47,18 @@ struct AbilityDef {
     core::Scalar heal = 0.0;
     std::uint32_t modifier = 0;  // ModifierDef id applied to each affected unit (0 = none)
     core::Scalar modifier_seconds = 0.0;  // 0 = the modifier's default length
+
+    // Levels (E3b). A hero learns level L (1..max_level) with a skill point once its hero level is at least
+    // unlock_level + level_step x (L - 1): Dota's basics are 1 / step 2 (levels 1, 3, 5, 7), ultimates 6 / step 6.
+    // Each level above the first adds the *_per_level values (cooldown_reduction_per_level subtracts).
+    std::uint32_t max_level = 4;
+    std::uint32_t unlock_level = 1;
+    std::uint32_t level_step = 2;
+    core::Scalar mana_per_level = 0.0;
+    core::Scalar cooldown_reduction_per_level = 0.0;
+    core::Scalar damage_per_level = 0.0;
+    core::Scalar heal_per_level = 0.0;
+    core::Scalar modifier_seconds_per_level = 0.0;  // only when modifier_seconds > 0
 };
 
 // Cumulative XP needed to REACH levels 2..30 (Dota 2).
@@ -145,5 +157,6 @@ inline constexpr std::uint32_t kAbilityFrostNova = 202;  // point target, 6 m ra
 inline constexpr std::uint32_t kAbilityWarCry = 203;     // no target, 8 m around the caster, allies get haste
 inline constexpr std::uint32_t kAbilityPoisonDart = 204; // unit target, applies poison
 inline constexpr std::uint32_t kAbilityHammer = 205;     // unit target, 2 s stun + 50 physical damage
+inline constexpr std::uint32_t kAbilityMeteor = 206;     // ultimate: point, 8 m radius, 150 magical damage; hero level 6 / 12 / 18
 
 }  // namespace thalassa::sim

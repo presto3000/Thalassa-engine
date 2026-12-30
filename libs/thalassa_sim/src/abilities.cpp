@@ -62,12 +62,22 @@ CastResult cast_ability(World& world, const GameData& data, Scalar dt, EventBuff
     const AbilityDef* def = slots.id[slot] != 0 ? data.ability(slots.id[slot]) : nullptr;
     if (def == nullptr) return refuse(CastResult::BadSlot);
 
+    if (slots.level[slot] == 0) return refuse(CastResult::NotLearned);
+    // What this level of the ability costs and does.
+    const auto up = static_cast<Scalar>(slots.level[slot] - 1);
+    const Scalar mana_cost = def->mana_cost + up * def->mana_per_level;
+    const Scalar cooldown = std::max(0.0, def->cooldown_seconds - up * def->cooldown_reduction_per_level);
+    const Scalar damage = def->damage + up * def->damage_per_level;
+    const Scalar heal = def->heal + up * def->heal_per_level;
+    const Scalar modifier_seconds =
+        def->modifier_seconds > 0.0 ? def->modifier_seconds + up * def->modifier_seconds_per_level : 0.0;
+
     if ((get_stats(world, caster).state_flags & (kStateStunned | kStateSilenced)) != 0) {
         return refuse(CastResult::Disabled);
     }
     if (slots.cooldown_ticks[slot] > 0) return refuse(CastResult::OnCooldown);
-    if (def->mana_cost > 0.0) {
-        if (!world.has<components::Mana>(caster) || world.get<components::Mana>(caster).current < def->mana_cost) {
+    if (mana_cost > 0.0) {
+        if (!world.has<components::Mana>(caster) || world.get<components::Mana>(caster).current < mana_cost) {
             return refuse(CastResult::NotEnoughMana);
         }
     }
@@ -112,22 +122,22 @@ CastResult cast_ability(World& world, const GameData& data, Scalar dt, EventBuff
     }
 
     // The cast happens: pay, start the cooldown, apply the effects.
-    if (def->mana_cost > 0.0) world.get<components::Mana>(caster).current -= def->mana_cost;
-    slots.cooldown_ticks[slot] = static_cast<std::uint32_t>(std::ceil(def->cooldown_seconds / dt - 1.0e-9));
+    if (mana_cost > 0.0) world.get<components::Mana>(caster).current -= mana_cost;
+    slots.cooldown_ticks[slot] = static_cast<std::uint32_t>(std::ceil(cooldown / dt - 1.0e-9));
 
     for (const Entity e : hit) {
         if (!world.is_alive(e)) continue;
-        if (def->damage > 0.0) {
-            (void)apply_damage(world, make_damage(world, caster, e, def->damage,
+        if (damage > 0.0) {
+            (void)apply_damage(world, make_damage(world, caster, e, damage,
                                                   static_cast<components::DamageType>(def->damage_type)));
         }
-        if (def->heal > 0.0 && world.is_alive(e) && world.has<components::Health>(e)) {
+        if (heal > 0.0 && world.is_alive(e) && world.has<components::Health>(e)) {
             components::Health& h = world.get<components::Health>(e);
-            if (h.current > 0.0) h.current = std::min(h.max, h.current + def->heal);
+            if (h.current > 0.0) h.current = std::min(h.max, h.current + heal);
         }
         if (def->modifier != 0 && world.is_alive(e)) {
             (void)apply_modifier(world, data.modifiers(),
-                                 ModifierApplication{e, caster, def->modifier, def->modifier_seconds}, dt);
+                                 ModifierApplication{e, caster, def->modifier, modifier_seconds}, dt);
         }
     }
 
@@ -141,6 +151,33 @@ CastResult cast_ability(World& world, const GameData& data, Scalar dt, EventBuff
         events->emit(ev);
     }
     return CastResult::Ok;
+}
+
+LearnResult learn_ability(World& world, const GameData& data, EventBuffer* events, Entity hero, std::uint32_t slot) {
+    if (!world.is_alive(hero) || !world.has<components::Abilities>(hero) || !world.has<components::Experience>(hero)) {
+        return LearnResult::NoHero;
+    }
+    if (slot >= components::kMaxAbilitySlots) return LearnResult::BadSlot;
+    components::Abilities& slots = world.get<components::Abilities>(hero);
+    components::Experience& xp = world.get<components::Experience>(hero);
+    const AbilityDef* def = slots.id[slot] != 0 ? data.ability(slots.id[slot]) : nullptr;
+    if (def == nullptr) return LearnResult::BadSlot;
+    if (slots.level[slot] >= def->max_level) return LearnResult::MaxLevel;
+    if (xp.skill_points <= 0) return LearnResult::NoSkillPoint;
+    const std::uint64_t needed = def->unlock_level + static_cast<std::uint64_t>(def->level_step) * slots.level[slot];
+    if (static_cast<std::uint64_t>(xp.level) < needed) return LearnResult::HeroLevelTooLow;
+
+    ++slots.level[slot];
+    --xp.skill_points;
+    if (events != nullptr) {
+        SimEvent ev;
+        ev.type = SimEvent::Type::AbilityLearned;
+        ev.source = hero;
+        ev.value = static_cast<Scalar>(def->id);
+        ev.value2 = static_cast<Scalar>(slots.level[slot]);
+        events->emit(ev);
+    }
+    return LearnResult::Ok;
 }
 
 namespace systems {

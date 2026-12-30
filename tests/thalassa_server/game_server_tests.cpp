@@ -832,6 +832,7 @@ TEST_CASE("abilities: clients cast over the network; cheats are rejected; replay
     const auto& sw = w.server->host().match_world(m).world();
     const double hp0 = sw.get<Health>(footman).current;
 
+    REQUIRE(a.issue_command(Command::learn_ability(archer, 0)));
     REQUIRE(a.issue_command(Command::cast_ability(archer, 0, footman)));       // legal
     REQUIRE(b.issue_command(Command::cast_ability(archer, 0, footman)));       // not b's unit
     REQUIRE(a.issue_command(Command::cast_ability(archer, 9, footman)));       // no such slot

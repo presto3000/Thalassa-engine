@@ -168,8 +168,11 @@ inline constexpr std::uint32_t kMaxAbilitySlots = 4;
 struct Abilities {
     std::uint32_t id[kMaxAbilitySlots] = {0, 0, 0, 0};
     std::uint32_t cooldown_ticks[kMaxAbilitySlots] = {0, 0, 0, 0};
+    // Learned level per slot (0 = not learned, cannot be cast). Heroes start at 0 and spend skill points
+    // (LearnAbility); units without Experience start with every slot at level 1.
+    std::uint32_t level[kMaxAbilitySlots] = {0, 0, 0, 0};
 };
-static_assert(sizeof(Abilities) == 32, "Abilities must have no implicit padding");
+static_assert(sizeof(Abilities) == 48, "Abilities must have no implicit padding");
 
 // A player's gold (E2). One entity per player that has a hero, created when the player's first hero spawns. `team`
 // is copied at creation so team bounties can find the allied wallets. `earned` is the lifetime total (net worth
@@ -185,7 +188,7 @@ static_assert(sizeof(Wallet) == 16, "Wallet must have no implicit padding");
 // Experience and level of a hero (E3). Created with the hero (level 1, one skill point); changed only by
 // grant_xp (economy.hpp). Level-up growth is applied to the base components (Health.max, CombatStats, Defense,
 // Mana.max) when it happens, so no other system needs to know about levels. `skill_points` are spent on
-// abilities later (E3b).
+// abilities (Command::LearnAbility, see learn_ability in abilities.hpp).
 struct Experience {
     std::int32_t xp = 0;
     std::int32_t level = 1;
