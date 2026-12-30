@@ -333,6 +333,10 @@ void death_system(World& world, EventBuffer* events, std::vector<Kill>* kills) {
             kill.victim_def = world.get<components::UnitInfo>(e).def_id;
             kill.victim_kind = world.get<components::UnitInfo>(e).kind;
         }
+        if (world.has<components::Experience>(e)) {
+            kill.victim_level = world.get<components::Experience>(e).level;
+            kill.victim_xp = world.get<components::Experience>(e).xp;
+        }
         if (world.has<components::LastAttacker>(e)) {
             const components::LastAttacker& last = world.get<components::LastAttacker>(e);
             kill.killer = last.attacker;

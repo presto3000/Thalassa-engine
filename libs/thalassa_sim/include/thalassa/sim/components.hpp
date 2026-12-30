@@ -182,6 +182,18 @@ struct Wallet {
 };
 static_assert(sizeof(Wallet) == 16, "Wallet must have no implicit padding");
 
+// Experience and level of a hero (E3). Created with the hero (level 1, one skill point); changed only by
+// grant_xp (economy.hpp). Level-up growth is applied to the base components (Health.max, CombatStats, Defense,
+// Mana.max) when it happens, so no other system needs to know about levels. `skill_points` are spent on
+// abilities later (E3b).
+struct Experience {
+    std::int32_t xp = 0;
+    std::int32_t level = 1;
+    std::int32_t skill_points = 1;
+    std::uint32_t reserved_ = 0;
+};
+static_assert(sizeof(Experience) == 16, "Experience must have no implicit padding");
+
 // One active effect on a unit (poison, slow, stun, buff ...). Every effect instance is its own entity (no
 // Position, just this), so it is saved in snapshots, ordered deterministically and found by ordinary queries.
 // What the effect DOES comes from the data table entry `def` (ModifierDef in modifiers.hpp); this struct holds

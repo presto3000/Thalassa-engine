@@ -39,6 +39,8 @@ struct SimEvent {
         AbilityCast,         // a cast succeeded. source=caster, target (if any), position=aim point, value=ability id
         GoldEarned,          // gold paid out. position=where the victim died, value=amount, value2=player id;
                              //   source=the killer (invalid for a team share), target=invalid
+        XpGained,            // target=hero, value=amount (after sharing)
+        LevelUp,             // target=hero, value=new level
         AbilityFailed,       // a cast was refused. source=caster, value=CastResult code, value2=slot
     };
 

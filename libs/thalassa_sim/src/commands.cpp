@@ -75,6 +75,9 @@ Entity create_unit_from_def(World& world, const UnitDef& def, const Command& cmd
         any = any || def.abilities[i] != 0;
     }
     if (any) world.emplace<components::Abilities>(e, slots);
+    if (def.kind == static_cast<std::uint32_t>(components::UnitKind::Hero)) {
+        world.emplace<components::Experience>(e, components::Experience{});
+    }
     // A player's first hero opens their wallet (start gold).
     if (def.kind == static_cast<std::uint32_t>(components::UnitKind::Hero) && cmd.owner.is_valid() && data != nullptr) {
         (void)ensure_wallet(world, cmd.owner, cmd.team, data->economy().start_gold);

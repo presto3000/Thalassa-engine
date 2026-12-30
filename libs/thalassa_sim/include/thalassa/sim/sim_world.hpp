@@ -162,6 +162,7 @@ public:
         kills_.clear();
         systems::death_system(ecs_world_, &events_, &kills_);
         systems::bounty_system(ecs_world_, *game_data_, rng_, kills_, &events_);  // last-hit gold
+        systems::experience_system(ecs_world_, *game_data_, kills_, &events_);    // shared XP, level-ups
 
         ++ticks_simulated_;
     }
