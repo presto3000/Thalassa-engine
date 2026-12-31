@@ -47,13 +47,34 @@ struct AbilityDef {
     core::Scalar heal = 0.0;
     std::uint32_t modifier = 0;  // ModifierDef id applied to each affected unit (0 = none)
     core::Scalar modifier_seconds = 0.0;  // 0 = the modifier's default length
+
+    // Levels (E3b). A hero learns level L (1..max_level) with a skill point once its hero level is at least
+    // unlock_level + level_step x (L - 1): Dota's basics are 1 / step 2 (levels 1, 3, 5, 7), ultimates 6 / step 6.
+    // Each level above the first adds the *_per_level values (cooldown_reduction_per_level subtracts).
+    std::uint32_t max_level = 4;
+    std::uint32_t unlock_level = 1;
+    std::uint32_t level_step = 2;
+    core::Scalar mana_per_level = 0.0;
+    core::Scalar cooldown_reduction_per_level = 0.0;
+    core::Scalar damage_per_level = 0.0;
+    core::Scalar heal_per_level = 0.0;
+    core::Scalar modifier_seconds_per_level = 0.0;  // only when modifier_seconds > 0
 };
 
-// Global economy numbers (Dota 2): starting gold and the passive income every hero player gets.
+// Cumulative XP needed to REACH levels 2..30 (Dota 2).
+[[nodiscard]] inline std::vector<std::int32_t> default_level_xp() {
+    return {240,   640,   1160,  1760,  2440,  3200,  4000,  4900,  5900,  7000,  8200,  9500,  10900, 12400, 14000,
+            15700, 17500, 19400, 21400, 23600, 26000, 28600, 31400, 34400, 38400, 43400, 49400, 56400, 63900};
+}
+
+// Global economy numbers (Dota 2): starting gold, passive income and experience rules.
 struct EconomyRules {
     std::int32_t start_gold = 600;
     std::int32_t income_gold = 1;            // gold per income tick ...
     core::Scalar income_interval_seconds = 2.0 / 3.0;  // ... every 0.67 s = 90 gold per minute
+    std::vector<std::int32_t> level_xp = default_level_xp();  // total XP to reach level 2, 3, ... (max level = size + 1)
+    core::Scalar xp_share_radius = 15.0;       // meters (Dota 1500 units at 100 units per meter): who shares a kill's XP
+    core::Scalar hero_xp_victim_factor = 0.13;  // hero kill XP = xp_bounty + factor x victim's total XP
 };
 
 struct UnitDef {
@@ -76,6 +97,13 @@ struct UnitDef {
     std::int32_t bounty_min = 0;
     std::int32_t bounty_max = 0;
     std::int32_t team_bounty = 0;
+    std::int32_t bounty_per_level = 0;  // heroes: added to the gold bounty per level of the victim (Dota: 8)
+    std::int32_t xp_bounty = 0;         // experience shared by the enemy heroes near the death (see economy.hpp)
+    // Per-level growth applied to the hero's base stats at every level-up (E3).
+    core::Scalar health_per_level = 0.0;
+    core::Scalar mana_per_level = 0.0;
+    core::Scalar damage_per_level = 0.0;
+    core::Scalar armor_per_level = 0.0;
     core::Scalar max_mana = 0.0;  // 0 = no mana pool
     core::Scalar mana_regen_per_second = 0.0;
     std::uint32_t abilities[components::kMaxAbilitySlots] = {0, 0, 0, 0};  // AbilityDef ids per slot (0 = empty)
@@ -120,8 +148,8 @@ private:
 inline constexpr std::uint32_t kUnitFootman = 101;  // melee, 140 HP
 inline constexpr std::uint32_t kUnitArcher = 102;   // ranged, 90 HP
 inline constexpr std::uint32_t kUnitScout = 103;    // legacy instant shooter, 100 HP
-inline constexpr std::uint32_t kUnitMeleeCreep = 104;   // lane creep, 550 HP, bounty 34-39
-inline constexpr std::uint32_t kUnitRangedCreep = 105;  // lane creep, 300 HP, bounty 43-52
+inline constexpr std::uint32_t kUnitMeleeCreep = 104;   // lane creep, 550 HP, bounty 34-39 gold, 57 XP
+inline constexpr std::uint32_t kUnitRangedCreep = 105;  // lane creep, 300 HP, bounty 43-52 gold, 69 XP
 
 // Ids of the built-in abilities.
 inline constexpr std::uint32_t kAbilityFireBolt = 201;   // unit target, 60 magical damage, 25 mana, 4 s
@@ -129,5 +157,6 @@ inline constexpr std::uint32_t kAbilityFrostNova = 202;  // point target, 6 m ra
 inline constexpr std::uint32_t kAbilityWarCry = 203;     // no target, 8 m around the caster, allies get haste
 inline constexpr std::uint32_t kAbilityPoisonDart = 204; // unit target, applies poison
 inline constexpr std::uint32_t kAbilityHammer = 205;     // unit target, 2 s stun + 50 physical damage
+inline constexpr std::uint32_t kAbilityMeteor = 206;     // ultimate: point, 8 m radius, 150 magical damage; hero level 6 / 12 / 18
 
 }  // namespace thalassa::sim

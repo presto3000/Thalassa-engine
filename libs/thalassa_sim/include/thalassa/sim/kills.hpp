@@ -28,6 +28,9 @@ struct Kill {
     bool denied = false;
     std::uint32_t victim_def = 0;   // UnitInfo::def_id of the victim (0 = made without a UnitDef): bounty / XP lookup
     std::uint32_t victim_kind = 0;  // UnitInfo::kind (the victim is gone by the time the economy reads this)
+    core::PlayerId victim_player{};  // the victim's Owner (invalid if it had none)
+    std::int32_t victim_level = 0;  // heroes: level and total XP at death (hero bounty scales with both)
+    std::int32_t victim_xp = 0;
     core::math::Vec3 position{0.0, 0.0, 0.0};
 };
 

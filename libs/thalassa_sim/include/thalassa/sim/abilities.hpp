@@ -25,12 +25,36 @@ enum class CastResult : std::uint8_t {
     NotEnoughMana,
     BadTarget,      // missing, dead, or of the wrong team for the ability
     OutOfRange,
+    NotLearned,     // the slot is at level 0 (a hero has not spent a skill point on it)
 };
+
+enum class LearnResult : std::uint8_t {
+    Ok = 0,
+    NoHero,         // dead, or no Abilities / Experience
+    BadSlot,        // slot out of range or empty
+    MaxLevel,       // already at AbilityDef::max_level
+    NoSkillPoint,
+    HeroLevelTooLow,
+};
+
+// What an ability costs and does at a given level (1 = base values; each level above adds the per-level fields).
+struct AbilityNumbers {
+    core::Scalar mana_cost = 0.0;
+    core::Scalar cooldown_seconds = 0.0;
+    core::Scalar damage = 0.0;
+    core::Scalar heal = 0.0;
+    core::Scalar modifier_seconds = 0.0;  // 0 = the modifier's own default length
+};
+[[nodiscard]] AbilityNumbers ability_numbers(const AbilityDef& def, std::uint32_t level);
 
 // Tries to cast `slot` of `caster`. Pure function of (world, data, arguments): same inputs, same result.
 CastResult cast_ability(core::ecs::World& world, const GameData& data, core::Scalar tick_duration_seconds,
                         EventBuffer* events, core::ecs::Entity caster, std::uint32_t slot,
                         core::ecs::Entity target, core::math::Vec3 point);
+
+// Spends a skill point on `slot` of `hero` if allowed (see AbilityDef: max_level, unlock_level, level_step).
+LearnResult learn_ability(core::ecs::World& world, const GameData& data, EventBuffer* events, core::ecs::Entity hero,
+                          std::uint32_t slot);
 
 namespace systems {
 // Once per tick: regenerate mana, count slot cooldowns down.

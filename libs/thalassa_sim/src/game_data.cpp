@@ -12,7 +12,7 @@ using core::Scalar;
 namespace {
 
 constexpr std::uint32_t kDataMagic = 0x44474854u;  // "THGD"
-constexpr std::uint32_t kDataFormat = 3;
+constexpr std::uint32_t kDataFormat = 5;
 constexpr std::size_t kMaxNameBytes = 256;
 constexpr std::uint64_t kMaxEntries = 100000;
 
@@ -31,6 +31,11 @@ bool valid(const UnitDef& u) {
         return false;
     }
     if (u.attack_kind < kNoAttackProfile || u.attack_kind > components::AttackProfile::kRanged) return false;
+    if (u.bounty_per_level < 0 || u.xp_bounty < 0 || !ok(u.health_per_level) || !ok(u.mana_per_level) ||
+        !ok(u.damage_per_level) || !ok(u.armor_per_level) || u.health_per_level < 0.0 || u.mana_per_level < 0.0 ||
+        u.damage_per_level < 0.0) {
+        return false;
+    }
     if (u.bounty_min < 0 || u.bounty_max < u.bounty_min || u.team_bounty < 0) return false;
     if (!ok(u.max_mana) || !ok(u.mana_regen_per_second) || u.max_mana < 0.0) return false;
     return true;
@@ -43,6 +48,13 @@ bool valid(const AbilityDef& a) {
     if (a.damage_type > static_cast<std::uint32_t>(components::DamageType::Pure)) return false;
     if (!ok(a.mana_cost) || !ok(a.cooldown_seconds) || !ok(a.cast_range) || !ok(a.radius) || !ok(a.damage) ||
         !ok(a.heal) || !ok(a.modifier_seconds)) {
+        return false;
+    }
+    if (a.max_level < 1 || a.max_level > 10 || a.unlock_level < 1 || a.level_step > 100 || a.unlock_level > 100) return false;
+    if (!ok(a.mana_per_level) || !ok(a.cooldown_reduction_per_level) || !ok(a.damage_per_level) ||
+        !ok(a.heal_per_level) || !ok(a.modifier_seconds_per_level) || a.mana_per_level < 0.0 ||
+        a.cooldown_reduction_per_level < 0.0 || a.damage_per_level < 0.0 || a.heal_per_level < 0.0 ||
+        a.modifier_seconds_per_level < 0.0) {
         return false;
     }
     return a.mana_cost >= 0.0 && a.cooldown_seconds >= 0.0 && a.cast_range >= 0.0 && a.radius >= 0.0 &&
@@ -119,6 +131,15 @@ std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, Mod
         !(economy.income_interval_seconds > 0.0)) {
         return nullptr;
     }
+    if (economy.level_xp.size() > 100 || !std::isfinite(economy.xp_share_radius) || !(economy.xp_share_radius > 0.0) ||
+        !std::isfinite(economy.hero_xp_victim_factor) || economy.hero_xp_victim_factor < 0.0) {
+        return nullptr;
+    }
+    std::int32_t previous = 0;
+    for (const std::int32_t xp : economy.level_xp) {  // strictly increasing, positive
+        if (xp <= previous) return nullptr;
+        previous = xp;
+    }
     data->economy_ = economy;
     for (AbilityDef& a : abilities) {
         if (!valid(a)) return nullptr;
@@ -153,6 +174,10 @@ std::vector<std::byte> GameData::serialize() const {
     w.write_pod(economy_.start_gold);
     w.write_pod(economy_.income_gold);
     w.write_pod(economy_.income_interval_seconds);
+    w.write_pod(economy_.xp_share_radius);
+    w.write_pod(economy_.hero_xp_victim_factor);
+    w.write_u64(economy_.level_xp.size());
+    for (const std::int32_t xp : economy_.level_xp) w.write_pod(xp);
     w.write_u64(units_.size());
     for (const auto& [id, u] : units_) {
         w.write_u32(u.id);
@@ -172,6 +197,12 @@ std::vector<std::byte> GameData::serialize() const {
         w.write_pod(u.bounty_min);
         w.write_pod(u.bounty_max);
         w.write_pod(u.team_bounty);
+        w.write_pod(u.bounty_per_level);
+        w.write_pod(u.xp_bounty);
+        w.write_pod(u.health_per_level);
+        w.write_pod(u.mana_per_level);
+        w.write_pod(u.damage_per_level);
+        w.write_pod(u.armor_per_level);
         w.write_pod(u.max_mana);
         w.write_pod(u.mana_regen_per_second);
         for (const std::uint32_t a : u.abilities) w.write_u32(a);
@@ -191,6 +222,14 @@ std::vector<std::byte> GameData::serialize() const {
         w.write_pod(a.heal);
         w.write_u32(a.modifier);
         w.write_pod(a.modifier_seconds);
+        w.write_u32(a.max_level);
+        w.write_u32(a.unlock_level);
+        w.write_u32(a.level_step);
+        w.write_pod(a.mana_per_level);
+        w.write_pod(a.cooldown_reduction_per_level);
+        w.write_pod(a.damage_per_level);
+        w.write_pod(a.heal_per_level);
+        w.write_pod(a.modifier_seconds_per_level);
     }
     w.write_u64(modifiers_.all().size());
     for (const auto& [id, d] : modifiers_.all()) {
@@ -221,6 +260,12 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
     economy.start_gold = r.pod<std::int32_t>();
     economy.income_gold = r.pod<std::int32_t>();
     economy.income_interval_seconds = r.pod<Scalar>();
+    economy.xp_share_radius = r.pod<Scalar>();
+    economy.hero_xp_victim_factor = r.pod<Scalar>();
+    const std::uint64_t level_count = r.pod<std::uint64_t>();
+    if (!r.good || level_count > 100) return nullptr;
+    economy.level_xp.clear();
+    for (std::uint64_t i = 0; i < level_count && r.good; ++i) economy.level_xp.push_back(r.pod<std::int32_t>());
     std::vector<UnitDef> units;
     const std::uint64_t unit_count = r.pod<std::uint64_t>();
     if (!r.good || unit_count > kMaxEntries) return nullptr;
@@ -243,6 +288,12 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
         u.bounty_min = r.pod<std::int32_t>();
         u.bounty_max = r.pod<std::int32_t>();
         u.team_bounty = r.pod<std::int32_t>();
+        u.bounty_per_level = r.pod<std::int32_t>();
+        u.xp_bounty = r.pod<std::int32_t>();
+        u.health_per_level = r.pod<Scalar>();
+        u.mana_per_level = r.pod<Scalar>();
+        u.damage_per_level = r.pod<Scalar>();
+        u.armor_per_level = r.pod<Scalar>();
         u.max_mana = r.pod<Scalar>();
         u.mana_regen_per_second = r.pod<Scalar>();
         for (std::uint32_t& a : u.abilities) a = r.pod<std::uint32_t>();
@@ -266,6 +317,14 @@ std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte>
         a.heal = r.pod<Scalar>();
         a.modifier = r.pod<std::uint32_t>();
         a.modifier_seconds = r.pod<Scalar>();
+        a.max_level = r.pod<std::uint32_t>();
+        a.unlock_level = r.pod<std::uint32_t>();
+        a.level_step = r.pod<std::uint32_t>();
+        a.mana_per_level = r.pod<Scalar>();
+        a.cooldown_reduction_per_level = r.pod<Scalar>();
+        a.damage_per_level = r.pod<Scalar>();
+        a.heal_per_level = r.pod<Scalar>();
+        a.modifier_seconds_per_level = r.pod<Scalar>();
         abilities.push_back(std::move(a));
     }
     ModifierCatalog catalog;
@@ -313,7 +372,9 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.max_health = 140.0; u.attack_damage = 14.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 0.9;
         u.armor = 2.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
         u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.25;
-        u.bounty_min = u.bounty_max = 133;  // hero: 125 + 8 x level 1 (levels arrive with E3)
+        u.bounty_min = u.bounty_max = 125; u.bounty_per_level = 8;  // hero: 125 + 8 x level
+        u.xp_bounty = 100;
+        u.health_per_level = 90.0; u.damage_per_level = 3.0; u.armor_per_level = 0.3; u.mana_per_level = 30.0;
         u.max_mana = 100.0; u.mana_regen_per_second = 1.0; u.abilities[0] = kAbilityWarCry; u.abilities[1] = kAbilityHammer;
         units.push_back(u);
 
@@ -322,9 +383,12 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u.max_health = 90.0; u.attack_damage = 11.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
         u.armor = 0.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
         u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.3; u.projectile_speed = 30.0;
-        u.bounty_min = u.bounty_max = 133;
+        u.bounty_min = u.bounty_max = 125; u.bounty_per_level = 8;
+        u.xp_bounty = 100;
+        u.health_per_level = 60.0; u.damage_per_level = 3.0; u.armor_per_level = 0.2; u.mana_per_level = 40.0;
         u.max_mana = 150.0; u.mana_regen_per_second = 1.5;
         u.abilities[0] = kAbilityFireBolt; u.abilities[1] = kAbilityFrostNova; u.abilities[2] = kAbilityPoisonDart;
+        u.abilities[3] = kAbilityMeteor;
         units.push_back(u);
 
         u = {};
@@ -336,14 +400,14 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         u = {};
         u.id = kUnitMeleeCreep; u.name = "melee creep"; u.kind = static_cast<std::uint32_t>(components::UnitKind::LaneCreep);
         u.max_health = 550.0; u.attack_damage = 21.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 1.0;
-        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 34; u.bounty_max = 39;
+        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 34; u.bounty_max = 39; u.xp_bounty = 57;
         u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.4;
         units.push_back(u);
 
         u = {};
         u.id = kUnitRangedCreep; u.name = "ranged creep"; u.kind = static_cast<std::uint32_t>(components::UnitKind::LaneCreep);
         u.max_health = 300.0; u.attack_damage = 25.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
-        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 43; u.bounty_max = 52;
+        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 43; u.bounty_max = 52; u.xp_bounty = 69;
         u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.5; u.projectile_speed = 30.0;
         units.push_back(u);
 
@@ -354,32 +418,42 @@ const std::shared_ptr<const GameData>& GameData::builtin() {
         a = {};
         a.id = kAbilityFireBolt; a.name = "fire bolt"; a.target = u32(AbilityTarget::Unit);
         a.mana_cost = 25.0; a.cooldown_seconds = 4.0; a.cast_range = 12.0; a.damage = 60.0;
+        a.damage_per_level = 30.0; a.mana_per_level = 5.0;
         abilities.push_back(a);
 
         a = {};
         a.id = kAbilityFrostNova; a.name = "frost nova"; a.target = u32(AbilityTarget::Point);
         a.mana_cost = 40.0; a.cooldown_seconds = 8.0; a.cast_range = 12.0; a.radius = 6.0; a.damage = 40.0;
-        a.modifier = kModSlow; a.modifier_seconds = 4.0;
+        a.damage_per_level = 20.0; a.cooldown_reduction_per_level = 0.5;
+        a.modifier = kModSlow; a.modifier_seconds = 4.0; a.modifier_seconds_per_level = 0.5;
         abilities.push_back(a);
 
         a = {};
         a.id = kAbilityWarCry; a.name = "war cry"; a.target = u32(AbilityTarget::None);
         a.affects = u32(AbilityAffects::Allies);
         a.mana_cost = 50.0; a.cooldown_seconds = 20.0; a.radius = 8.0;
-        a.modifier = kModHaste; a.modifier_seconds = 6.0;
+        a.modifier = kModHaste; a.modifier_seconds = 6.0; a.modifier_seconds_per_level = 1.0;
         abilities.push_back(a);
 
         a = {};
         a.id = kAbilityPoisonDart; a.name = "poison dart"; a.target = u32(AbilityTarget::Unit);
         a.mana_cost = 30.0; a.cooldown_seconds = 6.0; a.cast_range = 14.0;
-        a.modifier = kModPoison;
+        a.modifier = kModPoison; a.modifier_seconds = 8.0; a.modifier_seconds_per_level = 2.0;
         abilities.push_back(a);
 
         a = {};
         a.id = kAbilityHammer; a.name = "hammer"; a.target = u32(AbilityTarget::Unit);
         a.mana_cost = 60.0; a.cooldown_seconds = 12.0; a.cast_range = 6.0; a.damage = 50.0;
         a.damage_type = u32(components::DamageType::Physical);
-        a.modifier = kModStun; a.modifier_seconds = 2.0;
+        a.damage_per_level = 25.0; a.cooldown_reduction_per_level = 1.0;
+        a.modifier = kModStun; a.modifier_seconds = 2.0; a.modifier_seconds_per_level = 0.25;
+        abilities.push_back(a);
+
+        a = {};
+        a.id = kAbilityMeteor; a.name = "meteor"; a.target = u32(AbilityTarget::Point);
+        a.mana_cost = 150.0; a.cooldown_seconds = 60.0; a.cast_range = 15.0; a.radius = 8.0; a.damage = 150.0;
+        a.damage_per_level = 100.0; a.mana_per_level = 50.0;
+        a.max_level = 3; a.unlock_level = 6; a.level_step = 6;
         abilities.push_back(a);
 
         return GameData::create(std::move(units), builtin_catalog(), std::move(abilities), EconomyRules{});

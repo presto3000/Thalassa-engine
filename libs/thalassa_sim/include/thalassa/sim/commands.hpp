@@ -54,6 +54,7 @@ struct Command {
                          // for `speed` seconds (0 = the modifier's default length). Server-issued only.
         CastAbility,     // `entity` casts ability slot `unit_type` (0..3) aimed at `target` and/or `position`;
                          // the simulation checks legality when it runs (see abilities.hpp)
+        LearnAbility,    // `entity` (a hero) spends a skill point on ability slot `unit_type` (0..3)
     };
 
     Type type = Type::MoveTo;
@@ -166,6 +167,13 @@ struct Command {
         c.unit_type = slot;
         c.target = target_unit;
         c.position = aim_point;
+        return c;
+    }
+    [[nodiscard]] static Command learn_ability(core::ecs::Entity hero, std::uint32_t slot) {
+        Command c;
+        c.type = Type::LearnAbility;
+        c.entity = hero;
+        c.unit_type = slot;
         return c;
     }
     [[nodiscard]] static Command remove_obstacle(core::ecs::Entity obstacle) {
