@@ -4,6 +4,7 @@
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/nav/path_planner.hpp"
 #include "thalassa/sim/stats.hpp"
+#include "thalassa/sim/systems/combat.hpp"
 
 namespace thalassa::sim::systems {
 
@@ -73,10 +74,21 @@ void follow_path(World& world, Entity e, Position& pos, Destination& dest, core:
 
 }  // namespace
 
+void stop_walking(World& world, Entity e) {
+    if (world.has<Path>(e)) world.remove<Path>(e);
+    if (world.has<Destination>(e)) world.remove<Destination>(e);
+    if (world.has<Velocity>(e)) world.get<Velocity>(e) = Velocity{Vec3{0.0, 0.0, 0.0}};
+}
+
 void steering_system(World& world, core::Scalar dt_seconds) { steering_system(world, dt_seconds, nullptr); }
 
 void steering_system(World& world, core::Scalar dt_seconds, nav::PathPlanner* planner) {
     world.each<Position, Destination>([&world, dt_seconds, planner](Entity e, Position& pos, Destination& dest) {
+        if (world.has<components::Leap>(e)) return;  // in the air: leap_system moves it; the order waits for the landing
+        if (attack_backswing_holds(world, e)) {  // finishing an attack: the walk waits for the end of the backswing
+            world.emplace<Velocity>(e, Velocity{Vec3{0.0, 0.0, 0.0}});
+            return;
+        }
         if (world.has<Path>(e)) {
             follow_path(world, e, pos, dest, dt_seconds, planner);
             return;
@@ -87,24 +99,23 @@ void steering_system(World& world, core::Scalar dt_seconds, nav::PathPlanner* pl
         const core::Scalar speed = dest.speed * speed_scale(world, e);
         const core::Scalar step = speed * dt_seconds;
 
-        // Arrived already, or this tick's travel would reach/pass the
-        // target: snap exactly onto it rather than overshooting. See the
-        // header comment for why this snap is required for correctness,
-        // not just tidiness — without it, small arrival_radius values
-        // relative to step size cause permanent oscillation around the
-        // target and the entity never "arrives".
-        if (dist <= dest.arrival_radius || dist <= step) {
-            pos.value = dest.target;
-            // Unconditional emplace (not has-then-get): an entity can
-            // arrive on its very first tick, before ever having had a
-            // Velocity component created for it by the "still moving"
-            // branch below. Any entity that was ever steered should end
-            // up with a well-defined (zero) Velocity once stopped, rather
-            // than having no Velocity component at all — both because
-            // presentation-layer code may reasonably assume "has
-            // Destination at some point implies has Velocity", and
-            // because emplace() is idempotent/overwriting either way, so
-            // this is never wrong, just occasionally a no-op-shaped write.
+        // This tick's travel reaches the target: land exactly on it rather
+        // than overshooting (the final step is never longer than a normal
+        // one). See the header comment for why this is required for
+        // correctness, not just tidiness — without it the entity would
+        // oscillate around the target and never arrive. Close enough
+        // (within arrival_radius) but not reached: stop where it stands.
+        // Never moved further than this tick's step: no teleport.
+        //
+        // Unconditional emplace (not has-then-get): an entity can arrive on
+        // its very first tick, before ever having had a Velocity component
+        // created for it by the "still moving" branch below. Any entity that
+        // was ever steered should end up with a well-defined (zero) Velocity
+        // once stopped — presentation code may reasonably assume "had a
+        // Destination implies has Velocity", and emplace() overwrites anyway.
+        const bool reached = dist <= step;
+        if (reached || dist <= dest.arrival_radius) {
+            if (reached) pos.value = dest.target;
             world.emplace<Velocity>(e, Velocity{Vec3{0.0, 0.0, 0.0}});
             world.remove<Destination>(e);
             return;

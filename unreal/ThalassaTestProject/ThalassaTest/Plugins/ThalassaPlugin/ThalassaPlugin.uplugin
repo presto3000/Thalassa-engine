@@ -1,0 +1,52 @@
+{
+	"FileVersion": 3,
+	"Version": 2,
+	"VersionName": "0.5.0",
+	"FriendlyName": "Thalassa",
+	"Description": "Deterministic RTS/MOBA simulation and networking backend. Unreal renders; Thalassa owns game state, simulation, and networking. See docs/milestone4_ue5_integration_design.md in the Thalassa repository for architecture notes and setup instructions. Built for Unreal Engine 5.8. Test level and plugin layers: docs/unreal_sandbox.md.",
+	"Category": "Simulation",
+	"CreatedBy": "Thalassa Project",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "ThalassaEngine",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		},
+		{
+			"Name": "ThalassaBridgeUE",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "ThalassaSandbox",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"TargetConfigurationDenyList": [
+				"Shipping"
+			]
+		},
+		{
+			"Name": "ThalassaEditorTools",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "Niagara",
+			"Enabled": true
+		},
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
+		}
+	]
+}

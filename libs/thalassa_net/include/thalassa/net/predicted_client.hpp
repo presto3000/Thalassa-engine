@@ -83,6 +83,11 @@ public:
     // authoritative record only grows over time).
     void reconcile(core::SimTick authoritative_tick, const sim::CommandLog& authoritative_log);
 
+    // Step 1-2 of reconcile alone: runs `confirmed_world_` forward to `authoritative_tick` with the authoritative record,
+    // leaving the prediction as it is (the next reconcile rebuilds it). Lets the caller look at the confirmed world at a
+    // tick boundary on the way, e.g. to hash it for desync detection (GameClient).
+    void advance_confirmed(core::SimTick authoritative_tick, const sim::CommandLog& authoritative_log);
+
     // Presentation events (see thalassa/sim/events.hpp) come from the CONFIRMED
     // world only: it simulates each authoritative tick exactly once, so every
     // event is emitted exactly once and never has to be retracted. (The

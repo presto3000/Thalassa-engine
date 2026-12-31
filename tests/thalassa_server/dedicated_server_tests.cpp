@@ -11,6 +11,7 @@
 #include "thalassa/net/udp_transport.hpp"
 #include "thalassa/server/dedicated_server.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/map_file.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/replay_file.hpp"
 #include "thalassa/sim/replay_recording.hpp"
@@ -281,7 +282,9 @@ TEST_CASE("dedicated server: --client-spawns lets a player add units over real U
 
     REQUIRE(run_until(5.0, [&] { return client.joined(); }));
     REQUIRE(client.player_id() == PlayerId{1});
-    const std::size_t before = units_of(client.confirmed_world(), PlayerId{1}).size();  // 3 from the arena
+    // The match starts with its first player (wait_for_first_player): wait for the arena's 3 units to be confirmed.
+    REQUIRE(run_until(5.0, [&] { return units_of(client.confirmed_world(), PlayerId{1}).size() == 3; }));
+    const std::size_t before = units_of(client.confirmed_world(), PlayerId{1}).size();
     REQUIRE(client.issue_command(Command::request_spawn(2, {-12.0, 4.0, 0.0})));       // archer, own side
     REQUIRE(client.issue_command(Command::request_spawn(2, {12.0, 4.0, 0.0})));         // enemy side: refused
     REQUIRE(run_until(5.0, [&] { return units_of(client.confirmed_world(), PlayerId{1}).size() == before + 1; }));
@@ -353,4 +356,124 @@ TEST_CASE("dedicated server: nav map is enforced and used over real UDP", "[serv
         return p.x > 29.9;
     }));
     CHECK(max_y > 29.0);
+}
+
+TEST_CASE("dedicated server: a map file replaces the arena; joiners need its hash", "[server][udp][e2e][map]") {
+    sim::MapDef content;
+    content.units = {{sim::kUnitTowerTier1, {-10.0, 0.0, 0.0}, 0, {}, false},
+                     {sim::kUnitTowerTier2, {-16.0, 0.0, 0.0}, 0, {0}, false}};
+    content.lanes = {{0, sim::kWaveLane, {{-20.0, 10.0, 0.0}, {20.0, 10.0, 0.0}}}};
+    const auto nav = sim::nav::NavMap::create(sim::nav::NavGrid(1.0, -40.0, -40.0, 80, 80), {0.5});
+    const auto path = std::filesystem::temp_directory_path() / "thalassa_dedicated_test.tmap";
+    REQUIRE(sim::save_map_file(path, sim::MapFile{content, nav}));
+    auto file = sim::load_map_file(path);  // what --map does
+    std::filesystem::remove(path);
+    REQUIRE(file.has_value());
+
+    DedicatedServerConfig cfg;
+    cfg.bind_address = "127.0.0.1";
+    cfg.port = 0;
+    cfg.map = std::make_shared<const sim::MapDef>(file->content);
+    cfg.nav_map = file->nav_map;
+    std::string err;
+
+    // A map the content cannot make, and client spawns (the arena's areas) with a map, are refused at start.
+    DedicatedServerConfig broken = cfg;
+    sim::MapDef bad_content = file->content;
+    bad_content.units[1].protected_by = {5};
+    broken.map = std::make_shared<const sim::MapDef>(bad_content);
+    CHECK(DedicatedServer::create(broken, &err) == nullptr);
+    CHECK(err.find("invalid map: unit 1") != std::string::npos);
+    DedicatedServerConfig spawns = cfg;
+    spawns.client_spawns = true;
+    CHECK(DedicatedServer::create(spawns, &err) == nullptr);
+
+    auto server = DedicatedServer::create(cfg, &err);
+    INFO(err);
+    REQUIRE(server != nullptr);
+    net::UdpConfig u;
+    u.bind_address = "127.0.0.1";
+    auto sock = net::UdpTransport::create(u);
+    REQUIRE(sock != nullptr);
+    const auto peer = sock->add_peer("127.0.0.1", server->port());
+    const auto t0 = std::chrono::steady_clock::now();
+    auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    net::ClientConfig cc;
+    cc.nav_map = file->nav_map;
+    cc.map_hash = sim::map_hash(file->content);
+    GameClient client(*sock, peer, server->match_id().value(), now(), cc);
+    const double end = now() + 5.0;
+    while (now() < end && !(client.joined() && core::to_u64(client.confirmed_tick()) > 30)) {
+        server->poll(now());
+        client.update(now());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(client.joined());
+
+    // The map's towers and lane, no arena units (players 1 and 2 own nothing).
+    const sim::SimWorld& world = client.confirmed_world();
+    std::size_t towers = 0;
+    std::size_t walkers = 0;
+    world.world().each<sim::components::Building>([&](Entity, const sim::components::Building&) { ++towers; });
+    world.world().each<sim::components::LaneWalk>([&](Entity, const sim::components::LaneWalk&) { ++walkers; });
+    CHECK(towers == 2);
+    CHECK(walkers == 4);
+    CHECK(units_of(world, PlayerId{1}).empty());
+    CHECK(units_of(world, PlayerId{2}).empty());
+}
+
+TEST_CASE("dedicated server: an abandoned match is saved and the next one starts; exit_after_match stops instead",
+          "[server][udp][e2e][end]") {
+    for (const bool exit_after : {false, true}) {
+        const auto replay = std::filesystem::temp_directory_path() / "thalassa_dedicated_end.thr";
+        std::filesystem::remove(replay);
+        DedicatedServerConfig cfg;
+        cfg.bind_address = "127.0.0.1";
+        cfg.port = 0;
+        cfg.replay_path = replay;
+        cfg.exit_after_match = exit_after;
+        cfg.server.empty_match_timeout_seconds = 0.5;
+        std::string err;
+        auto server = DedicatedServer::create(cfg, &err);
+        INFO(err);
+        REQUIRE(server != nullptr);
+        REQUIRE(server->match_id().value() == 0);
+
+        net::UdpConfig u;
+        u.bind_address = "127.0.0.1";
+        auto sock = net::UdpTransport::create(u);
+        REQUIRE(sock != nullptr);
+        const auto peer = sock->add_peer("127.0.0.1", server->port());
+        const auto t0 = std::chrono::steady_clock::now();
+        auto now = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+        auto client = std::make_unique<GameClient>(*sock, peer, 0, now());
+        auto pump = [&](double seconds, auto&& done) {
+            const double end = now() + seconds;
+            while (now() < end && !done()) {
+                server->poll(now());
+                if (client) client->update(now());
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        pump(5.0, [&] { return client->joined(); });
+        REQUIRE(client->joined());
+        client->disconnect(now());
+        client.reset();
+        pump(5.0, [&] { return server->game().stats().matches_finished > 0; });
+        REQUIRE(server->game().stats().matches_finished == 1);
+        CHECK(std::filesystem::exists(replay));  // match 0's replay at the configured path
+        sim::ReplayRecording loaded;
+        CHECK(sim::load_replay_file(replay, loaded));
+        if (exit_after) {
+            CHECK(server->exit_requested());
+            // run() returns at once: the server was stopped.
+            const auto before = std::chrono::steady_clock::now();
+            server->run();
+            CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(2));
+        } else {
+            CHECK(server->match_id().value() == 1);  // the next match, same arena
+            CHECK(server->game().has_match(server->match_id()));
+        }
+        std::filesystem::remove(replay);
+    }
 }

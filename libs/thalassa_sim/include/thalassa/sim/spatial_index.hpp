@@ -24,13 +24,18 @@ public:
 
     // Clears and re-inserts every entity that currently has a Position
     // component, in Position-pool insertion order. O(n) — call once per
-    // tick, not per query.
+    // tick, not per query. Trees (components::Tree) are left out: they
+    // never move, have no team or health, and a Dota map has thousands of
+    // them; nothing queries for them through this index (trees.hpp walks
+    // the Tree pool).
     void rebuild(const core::ecs::World& world) {
         grid_.clear();
         if (const auto* positions = world.find_pool<components::Position>()) {
+            const auto* trees = world.find_pool<components::Tree>();
             const auto& entities = positions->entities();
             const auto& values = positions->values();
             for (std::size_t i = 0; i < entities.size(); ++i) {
+                if (trees != nullptr && trees->has(entities[i])) continue;
                 grid_.insert(entities[i], values[i].value);
             }
         }

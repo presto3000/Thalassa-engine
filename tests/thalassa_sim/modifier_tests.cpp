@@ -146,7 +146,7 @@ TEST_CASE("modifiers: independent instances keep their own timers", "[modifiers]
     const Entity b = sim::apply_modifier(s.world.world(), catalog, {u, {}, 77, 4.0}, kDt);
     CHECK(a != b);
     CHECK(s.modifier_count() == 2);
-    for (int i = 0; i < 60 * 5; ++i) sim::systems::modifier_system(s.world.world(), catalog);
+    for (int i = 0; i < 60 * 5; ++i) sim::systems::modifier_system(s.world.world(), catalog, 1.0 / 60.0);
     CHECK(s.modifier_count() == 0);
     CHECK(s.hp(u) == 1000.0 - 2 * 10.0 - 4 * 10.0);  // 2 pulses + 4 pulses
     // unknown def / dead target are refused

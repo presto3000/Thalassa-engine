@@ -29,3 +29,21 @@ docs/chase_and_group_moves.md
 docs/dynamic_obstacles.md
 docs/economy.md
 docs/entities_abilities_effects.md
+
+# Unreal: build output and generated files
+unreal/**/Binaries/
+unreal/**/Intermediate/
+unreal/**/Saved/
+unreal/**/DerivedDataCache/
+
+# Unreal: assets and editor scripts (kept locally only)
+unreal/**/Content/
+unreal/**/Art/
+unreal/**/Scripts/
+*.uasset
+*.umap
+
+# Compiled libraries
+*.dll
+*.lib
+*.exp

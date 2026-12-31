@@ -4,6 +4,7 @@
 #include <map>
 #include <vector>
 
+#include "thalassa/sim/items.hpp"
 #include "thalassa/sim/modifiers.hpp"
 
 namespace thalassa::sim {
@@ -18,8 +19,9 @@ using core::ecs::World;
 
 namespace {
 
-// Base stats + the given modifiers (entities, already in entity order).
-Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modifiers, const ModifierCatalog& catalog) {
+// Base stats + the given modifiers (entities, already in entity order) + the unit's items.
+Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modifiers, const GameData& data) {
+    const ModifierCatalog& catalog = data.modifiers();
     Stats s;
     if (world.has<CombatStats>(e)) {
         const CombatStats& c = world.get<CombatStats>(e);
@@ -33,8 +35,15 @@ Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modif
         s.magic_resist = d.magic_resist;
     }
 
-    Scalar move_pct = 0.0;
-    Scalar attack_speed_pct = 0.0;
+    const ItemBonuses items = item_bonuses(world, data, e);
+    s.attack_damage += items.damage;
+    s.armor += items.armor;
+    s.magic_resist += items.magic_resist;
+    Scalar move_pct = items.move_speed_pct;
+    Scalar attack_speed_pct = items.attack_speed_pct;
+    const Scalar base_damage = world.has<CombatStats>(e) ? world.get<CombatStats>(e).attack_damage : 0.0;
+    Scalar mana_cost_pct = 0.0;
+    Scalar cooldown_pct = 0.0;
     for (const Entity me : modifiers) {
         const Modifier& m = world.get<Modifier>(me);
         const ModifierDef* def = catalog.find(m.def);
@@ -42,7 +51,9 @@ Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modif
         const Scalar k = static_cast<Scalar>(m.stacks);
         s.armor += def->armor_add * k;
         s.magic_resist += def->magic_resist_add * k;
-        s.attack_damage += def->attack_damage_add * k;
+        s.attack_damage += (def->attack_damage_add + base_damage * def->attack_damage_pct) * k;
+        mana_cost_pct += def->mana_cost_pct * k;
+        cooldown_pct += def->cooldown_pct * k;
         move_pct += def->move_speed_pct * k;
         attack_speed_pct += def->attack_speed_pct * k;
         s.state_flags |= def->state_flags;
@@ -50,6 +61,8 @@ Stats derive_with(const World& world, Entity e, const std::vector<Entity>& modif
 
     if (s.attack_damage < 0.0) s.attack_damage = 0.0;
     s.speed_scale = std::max(0.0, 1.0 + move_pct);
+    s.mana_cost_scale = std::max(0.0, 1.0 + mana_cost_pct);
+    s.cooldown_scale = std::max(0.0, 1.0 + cooldown_pct);
     if ((s.state_flags & (kStateStunned | kStateRooted)) != 0) s.speed_scale = 0.0;
     if (attack_speed_pct != 0.0) {
         const Scalar factor = std::clamp(1.0 + attack_speed_pct, 0.2, 7.0);  // Dota's attack speed bounds
@@ -67,8 +80,8 @@ std::vector<Entity> modifiers_of(const World& world, Entity target) {
 
 }  // namespace
 
-Stats derive_stats(const World& world, Entity e, const ModifierCatalog* catalog) {
-    return derive_with(world, e, modifiers_of(world, e), catalog != nullptr ? *catalog : builtin_catalog());
+Stats derive_stats(const World& world, Entity e, const GameData* data) {
+    return derive_with(world, e, modifiers_of(world, e), data != nullptr ? *data : *GameData::builtin());
 }
 
 Stats get_stats(const World& world, Entity e) {
@@ -82,8 +95,8 @@ core::Scalar speed_scale(const World& world, Entity e) {
 
 namespace systems {
 
-void stats_system(World& world, const ModifierCatalog* catalog) {
-    const ModifierCatalog& defs = catalog != nullptr ? *catalog : builtin_catalog();
+void stats_system(World& world, const GameData* data) {
+    const GameData& defs = data != nullptr ? *data : *GameData::builtin();
     // Modifiers grouped by target in one pass (instead of one scan per unit), each list in entity order.
     std::map<std::uint64_t, std::vector<Entity>> by_target;
     std::vector<Entity> all;

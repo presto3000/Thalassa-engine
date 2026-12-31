@@ -112,4 +112,80 @@ private:
     std::size_t offset_ = 0;
 };
 
+// Reads UNTRUSTED bytes (a file from disk, a blob from the network): unlike ByteReader it never asserts. The first
+// short read clears good(), and from then on every read returns zeros, so a parser reads its whole layout and checks
+// good() (and at_end(): no trailing garbage) once, plus its own range checks before it trusts a count.
+class SafeByteReader {
+public:
+    explicit SafeByteReader(std::span<const std::byte> data) noexcept : data_(data) {}
+
+    bool read_bytes(void* out, std::size_t size) {
+        if (!good_ || size > data_.size() - offset_) {
+            good_ = false;
+            return false;
+        }
+        if (size != 0) std::memcpy(out, data_.data() + offset_, size);
+        offset_ += size;
+        return true;
+    }
+
+    template <typename T>
+    [[nodiscard]] T read_pod() {
+        static_assert(std::is_trivially_copyable_v<T>, "read_pod requires a trivially copyable type");
+        T value{};
+        (void)read_bytes(&value, sizeof(T));
+        return value;
+    }
+
+    // The next `size` bytes as a view into the buffer, without copying (empty, and good() cleared, if they are not
+    // all there).
+    [[nodiscard]] std::span<const std::byte> read_view(std::uint64_t size) {
+        if (!good_ || size > remaining()) {
+            good_ = false;
+            return {};
+        }
+        const std::span<const std::byte> view = data_.subspan(offset_, static_cast<std::size_t>(size));
+        offset_ += view.size();
+        return view;
+    }
+
+    // A u32 length then that many bytes (ByteWriter: write_u32(size) + write_bytes). Longer than max_bytes = bad.
+    [[nodiscard]] std::string read_string(std::size_t max_bytes) {
+        const auto size = read_pod<std::uint32_t>();
+        if (!good_ || size > max_bytes) {
+            good_ = false;
+            return {};
+        }
+        std::string s(size, '\0');
+        if (size != 0) (void)read_bytes(s.data(), size);
+        return s;
+    }
+
+    // Whether `count` items of at least `min_item_bytes` each can still be in the buffer: check before allocating
+    // for a count read from the bytes. A false answer also clears good().
+    [[nodiscard]] bool fits(std::uint64_t count, std::size_t min_item_bytes) {
+        if (good_ && min_item_bytes != 0 && count > remaining() / min_item_bytes) good_ = false;
+        return good_;
+    }
+
+    [[nodiscard]] bool good() const noexcept { return good_; }
+    [[nodiscard]] bool at_end() const noexcept { return offset_ == data_.size(); }
+    [[nodiscard]] std::size_t remaining() const noexcept { return data_.size() - offset_; }
+
+private:
+    std::span<const std::byte> data_;
+    std::size_t offset_ = 0;
+    bool good_ = true;
+};
+
+// 64-bit FNV-1a: the content hash of serialized match configuration (GameData, map content).
+[[nodiscard]] inline std::uint64_t fnv1a(std::span<const std::byte> data) noexcept {
+    std::uint64_t h = 14695981039346656037ull;
+    for (const std::byte b : data) {
+        h ^= static_cast<std::uint64_t>(b);
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 }  // namespace thalassa::core::serialization

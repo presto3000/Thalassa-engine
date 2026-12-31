@@ -75,16 +75,12 @@ public:
     void tick_all() {
         for (auto& [id, match] : matches_) {
             (void)id;
-            const auto t = core::to_u64(match.current_tick);
-            const auto* commands = match.log.commands_at(t);
-            if (commands != nullptr) {
-                match.world.tick(match.current_tick, *commands);
-            } else {
-                match.world.tick(match.current_tick);
-            }
-            match.current_tick = match.current_tick + 1;
+            tick(match);
         }
     }
+
+    // Advances one match by one tick (a server that stops a finished match ticks the others alone).
+    void tick_match(core::MatchId id) { tick(match_at(id)); }
 
     [[nodiscard]] const sim::SimWorld& match_world(core::MatchId id) const { return match_at(id).world; }
     [[nodiscard]] const sim::CommandLog& match_log(core::MatchId id) const { return match_at(id).log; }
@@ -116,6 +112,17 @@ private:
         sim::CommandLog log;
         core::SimTick current_tick;
     };
+
+    static void tick(Match& match) {
+        const auto t = core::to_u64(match.current_tick);
+        const auto* commands = match.log.commands_at(t);
+        if (commands != nullptr) {
+            match.world.tick(match.current_tick, *commands);
+        } else {
+            match.world.tick(match.current_tick);
+        }
+        match.current_tick = match.current_tick + 1;
+    }
 
     [[nodiscard]] Match& match_at(core::MatchId id) {
         const auto it = matches_.find(id.value());

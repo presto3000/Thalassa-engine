@@ -66,6 +66,41 @@ TEST_CASE("A unit arrives at its destination and stops (Destination component re
     REQUIRE(world.world().get<Velocity>(e).value.y == 0.0);
 }
 
+TEST_CASE("A move order walks every step and ends exactly on the ordered point (no arrival teleport)", "[movement]") {
+    SimWorld world(1);
+    const Entity e = world.world().create_entity();
+    world.world().emplace<Position>(e, Position{{0.0, 0.0, 0.0}});
+    const thalassa::core::math::Vec3 target{3.0, 1.0, 0.0};
+    const thalassa::core::Scalar speed = 5.5;  // a lane creep: about 0.092 per tick
+    const thalassa::core::Scalar step = speed / 60.0;
+    world.tick(thalassa::core::SimTick{0}, {thalassa::sim::Command::move_to(e, target, speed)});
+
+    thalassa::core::math::Vec3 last = world.world().get<Position>(e).value;
+    for (std::uint64_t t = 1; t < 120 && world.world().has<Destination>(e); ++t) {
+        world.tick(thalassa::core::SimTick{t});
+        const thalassa::core::math::Vec3 now = world.world().get<Position>(e).value;
+        REQUIRE((now - last).length() <= step + 1e-12);  // never further than one step, also on the last tick
+        last = now;
+    }
+    REQUIRE_FALSE(world.world().has<Destination>(e));
+    REQUIRE(last.x == target.x);  // exactly on the point, like the end of a nav-map route
+    REQUIRE(last.y == target.y);
+}
+
+TEST_CASE("Within arrival_radius but not reached: the unit stops where it stands", "[movement]") {
+    SimWorld world(1);
+    const Entity e = world.world().create_entity();
+    world.world().emplace<Position>(e, Position{{0.0, 0.0, 0.0}});
+    // 0.1 per tick towards x = 1 with a 0.45 stop distance (like a chase): it passes 0.5 (0.5 away), and the next tick
+    // starts 0.4 away, inside the radius but more than a step: it stops at 0.6 instead of jumping to 1.
+    world.world().emplace<Destination>(e, Destination{{1.0, 0.0, 0.0}, 6.0, 0.45});
+    for (std::uint64_t t = 0; t < 30; ++t) world.tick(thalassa::core::SimTick{t});
+
+    REQUIRE_FALSE(world.world().has<Destination>(e));
+    REQUIRE(world.world().get<Position>(e).value.x == Approx(0.6).margin(1e-9));
+    REQUIRE(world.world().get<Velocity>(e).value.x == 0.0);
+}
+
 TEST_CASE("An entity with Velocity but no Destination still integrates (reusable for knockback/projectiles)",
           "[movement]") {
     SimWorld world(1);

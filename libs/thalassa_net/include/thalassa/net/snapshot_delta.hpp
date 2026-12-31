@@ -30,9 +30,10 @@
 //       alive+relevant in `current`, replicated as real destruction
 //       (see World::for_each_alive_entity / destroy_entity on apply), not
 //       merely "lost every component."
-//   For each registered component type, in the same fixed order
-//   replay.hpp's save_world/load_world uses (Position, Velocity,
-//   Destination, Team, Owner, Health, CombatStats, Projectile):
+//   For each component type of sim::SnapshotComponents
+//   (thalassa/sim/snapshot_components.hpp), in list order: the same
+//   list and order save_world/load_world use, so a delta covers every
+//   piece of simulation state a snapshot does:
 //     [upserts]  u64 count, that many Entity, then that many T (POD block)
 //     [removals] u64 count, that many Entity
 //       — "has this component removed without the whole entity being

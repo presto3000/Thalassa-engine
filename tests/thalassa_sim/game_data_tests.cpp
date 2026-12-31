@@ -128,6 +128,39 @@ TEST_CASE("game data: serialization round-trips exactly and survives hostile byt
     CHECK(GameData::deserialize({}) == nullptr);
 }
 
+TEST_CASE("game data: tables() gives back everything create() took", "[gamedata]") {
+    for (const auto& data : {GameData::builtin(), GameData::builtin_rts(), custom_data()}) {
+        const auto again = GameData::create(data->tables());
+        REQUIRE(again != nullptr);
+        CHECK(again->serialize() == data->serialize());
+        CHECK(again->hash() == data->hash());
+    }
+}
+
+TEST_CASE("game data: a boolean has one encoding", "[gamedata]") {
+    sim::GameDataTables tables;
+    sim::ModifierDef def;
+    def.id = 1;
+    def.debuff = false;
+    tables.modifiers.add(def);
+    const auto off = GameData::create(tables);
+    def.debuff = true;
+    tables.modifiers.add(def);
+    const auto on = GameData::create(tables);
+    REQUIRE((off != nullptr && on != nullptr));
+    const std::vector<std::byte> zero = off->serialize();
+    std::vector<std::byte> one = on->serialize();
+    REQUIRE(zero.size() == one.size());
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < one.size(); ++i) {
+        if (zero[i] == one[i]) continue;
+        ++differing;
+        one[i] = std::byte{2};  // neither 0 nor 1: the same content would have two hashes
+    }
+    CHECK(differing == 1);
+    CHECK(GameData::deserialize(one) == nullptr);
+}
+
 TEST_CASE("game data: spawning from a definition takes everything from the definition", "[gamedata][spawn]") {
     SimWorld w(1);
     w.set_game_data(custom_data());
@@ -225,4 +258,27 @@ TEST_CASE("game data: snapshots carry UnitInfo and continue identically", "[game
         b.tick(SimTick{b.ticks_simulated()}, {});
     }
     CHECK(sim::world_checksum(a) == sim::world_checksum(b));
+}
+
+TEST_CASE("game data: the hero pool lists the pickable heroes and only heroes may be in it", "[gamedata][lobby]") {
+    const auto& data = GameData::builtin();
+    // The Beast (footman row), the Wizard, the Assassin and the Arcanist; the placeholder archer / scout heroes are not
+    // offered.
+    CHECK(sim::hero_pool(*data) ==
+          std::vector<std::uint32_t>{sim::kUnitFootman, sim::kUnitWizard, sim::kUnitAssassin, sim::kUnitArcanist});
+    for (const std::uint32_t id : sim::hero_pool(*data)) {
+        CHECK(data->unit(id)->kind == static_cast<std::uint32_t>(comp::UnitKind::Hero));
+    }
+    CHECK(sim::hero_pool(*custom_data()).empty());
+
+    const sim::ModifierCatalog none;
+    UnitDef creep = tank_def();
+    creep.flags = sim::kUnitFlagHeroPool;  // a lane creep cannot be picked
+    CHECK(GameData::create({creep}, none) == nullptr);
+    UnitDef hero = tank_def();
+    hero.kind = static_cast<std::uint32_t>(comp::UnitKind::Hero);
+    hero.flags = sim::kUnitFlagHeroPool;
+    const auto with_hero = GameData::create({hero}, none);
+    REQUIRE(with_hero != nullptr);
+    CHECK(sim::hero_pool(*with_hero) == std::vector<std::uint32_t>{900});
 }

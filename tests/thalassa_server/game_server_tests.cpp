@@ -1,4 +1,6 @@
+#include <cmath>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -9,10 +11,18 @@
 #include "thalassa/net/game_client.hpp"
 #include "thalassa/net/loopback_transport.hpp"
 #include "thalassa/net/protocol.hpp"
+#include "thalassa/net/reliable_channel.hpp"
 #include "thalassa/server/game_server.hpp"
+#include "thalassa/sim/buildings.hpp"
 #include "thalassa/sim/components.hpp"
+#include "thalassa/sim/courier.hpp"
+#include "thalassa/sim/map_def.hpp"
 #include "thalassa/sim/player_view.hpp"
+#include "thalassa/sim/respawn.hpp"
 #include "thalassa/sim/replay_recording.hpp"
+#include "thalassa/sim/rts/rts.hpp"
+#include "thalassa/sim/spellbook.hpp"
+#include "thalassa/sim/systems/lane_waves.hpp"
 
 using namespace thalassa;
 using core::MatchId;
@@ -278,6 +288,32 @@ TEST_CASE("prediction: a player's own command shows up before the server confirm
     w.run(0.5);  // let the command reach the server and execute
     REQUIRE(w.settle(m));
     REQUIRE(a.confirmed_world().world().get<Position>(unit).value.x > start_x + 0.5);  // and then it agrees
+}
+
+TEST_CASE("prediction: tick_fraction follows the clock between predicted ticks", "[net][server]") {
+    World w(8, {.latency_seconds = 0.03});
+    const MatchId m = w.server->create_match(5);
+    spawn_arena(*w.server, m);
+    GameClient& a = w.add_client(m);
+    REQUIRE(a.tick_fraction() == 1.0);  // not joined: nothing to interpolate
+    REQUIRE(w.run_until_joined());
+    w.run(1.0);
+
+    // Frames of half a tick (kDt): the drawn moment, predicted tick + fraction, only moves forward, and by about
+    // half a tick per frame once the round-trip estimate has settled.
+    double last = static_cast<double>(core::to_u64(a.predicted_tick())) + a.tick_fraction();
+    double travelled = 0.0;
+    for (int i = 0; i < 120; ++i) {
+        w.step();
+        REQUIRE(a.tick_fraction() >= 0.0);
+        REQUIRE(a.tick_fraction() <= 1.0);
+        const double now = static_cast<double>(core::to_u64(a.predicted_tick())) + a.tick_fraction();
+        REQUIRE(now >= last - 0.25);  // round-trip estimate updates may nudge it back a little
+        travelled += now - last;
+        last = now;
+    }
+    REQUIRE(travelled > 55.0);  // 120 frames of half a tick
+    REQUIRE(travelled < 65.0);
 }
 
 TEST_CASE("authority: a player cannot move another player's unit, nor spawn units", "[net][server]") {
@@ -851,6 +887,245 @@ TEST_CASE("abilities: clients cast over the network; cheats are rejected; replay
     CHECK(player.final_checksum_matches());
 }
 
+TEST_CASE("items: clients buy, move and use items over the network; cheats are rejected; replay is exact",
+          "[net][server][items]") {
+    World w(44, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.2});
+    const MatchId m = w.server->create_match(9);
+    GameClient& a = w.add_client(m);  // player 1, team 0
+    GameClient& b = w.add_client(m);  // player 2, team 1
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitFootman, {0.0, 0.0, 0.0}, a.player_id(), a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitFootman, {30.0, 0.0, 0.0}, b.player_id(), b.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_shop({0.0, 0.0, 0.0}, sim::kShopAll, 7.0, a.team()));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const Entity mine = units_of(a.confirmed_world(), a.player_id()).at(0);
+    const Entity theirs = units_of(a.confirmed_world(), b.player_id()).at(0);
+    REQUIRE(a.issue_command(Command::buy_item(mine, sim::kItemShortBlade)));       // legal
+    REQUIRE(a.issue_command(Command::buy_item(mine, sim::kItemHealingPotion)));    // legal
+    REQUIRE(a.issue_command(Command::move_item(mine, 1, 6)));                      // legal
+    REQUIRE(b.issue_command(Command::buy_item(mine, sim::kItemChainVest)));        // not b's hero
+    REQUIRE(b.issue_command(Command::spawn_shop({30.0, 0.0, 0.0}, sim::kShopAll, 7.0)));  // server-only
+    REQUIRE(a.issue_command(Command::grant_experience(mine, 100000)));            // server-only
+    REQUIRE(a.issue_command(Command::set_cheats(mine, sim::components::kCheatAll)));  // server-only
+    REQUIRE(a.issue_command(Command::spawn_tree({5.0, 0.0, 0.0}, 0.6)));            // server-only (map setup)
+    REQUIRE(a.issue_command(Command::protect_building(theirs, mine)));              // server-only (map setup)
+    REQUIRE(a.issue_command(Command::spawn_camp(sim::kCampWasps, {5.0, 0.0, 0.0}, 3.0, 0.0)));  // server-only (map setup)
+    REQUIRE(a.issue_command(Command::add_lane_point(0, 0, sim::kWaveLane, {5.0, 0.0, 0.0})));  // server-only (map setup)
+    REQUIRE(a.issue_command(Command::spawn_rune_spot(sim::kRuneSpotBounty, {5.0, 0.0, 0.0})));  // server-only (map setup)
+    REQUIRE(a.issue_command(Command::spawn_rune(sim::kRuneHaste, {5.0, 0.0, 0.0})));            // server-only
+    REQUIRE(a.issue_command(Command::sell_item(mine, 15)));                        // no such slot (9-14: the stash)
+    REQUIRE(a.issue_command(Command::move_item(mine, 0, 12)));                     // no such slot
+    REQUIRE(b.issue_command(Command::buy_item(theirs, sim::kItemChainVest)));      // legal: no shop near, into the stash
+    w.run(1.0);
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == 12);
+    const auto& sw = w.server->host().match_world(m).world();
+    CHECK(sw.get<sim::components::Experience>(mine).level == 1);
+    const auto* runes = sw.find_pool<sim::components::Rune>();  // guarded local: GCC's null analysis
+    const bool no_runes = runes == nullptr || runes->empty();
+    CHECK(no_runes);
+    const auto* rune_spots = sw.find_pool<sim::components::RuneSpot>();  // guarded local: GCC's null analysis
+    const bool no_rune_spots = rune_spots == nullptr || rune_spots->empty();
+    CHECK(no_rune_spots);
+    const auto* trees = sw.find_pool<sim::components::Tree>();  // guarded local: GCC's null analysis
+    const bool no_trees = trees == nullptr || trees->empty();
+    CHECK(no_trees);
+    const auto* camps = sw.find_pool<sim::components::NeutralCamp>();  // guarded local: GCC's null analysis
+    const bool no_camps = camps == nullptr || camps->empty();
+    CHECK(no_camps);
+    const auto* lanes = sw.find_pool<sim::components::LaneSpawner>();  // guarded local: GCC's null analysis
+    const bool no_lanes = lanes == nullptr || lanes->empty();
+    CHECK(no_lanes);
+    CHECK_FALSE(sw.has<sim::components::Cheats>(mine));
+    CHECK(sw.get<sim::components::Inventory>(mine).slots[0].item == sim::kItemShortBlade);
+    CHECK(sw.get<sim::components::Inventory>(mine).slots[6].item == sim::kItemHealingPotion);
+    CHECK(sw.get<sim::components::Inventory>(theirs).slots[0].item == 0);
+    CHECK(sim::stash_of(sw, b.player_id())->slots[0].item == sim::kItemChainVest);
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    // The stash sells from anywhere (slot 9 = stash slot 0).
+    w.server->set_ticking(true);  // settle stopped it
+    REQUIRE(b.issue_command(Command::sell_item(theirs, sim::kStashSlotBase)));
+    w.run(3.0);  // the client ran ahead while the server stood still: its command targets a later tick
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == 12);
+    CHECK(sim::stash_of(sw, b.player_id())->slots[0].item == 0);
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    const sim::ReplayRecording rec = w.server->export_replay(m);
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("courier: clients order their own couriers over the network; the delivery replays exactly",
+          "[net][server][courier]") {
+    World w(45, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.2});
+    const MatchId m = w.server->create_match(9);
+    GameClient& a = w.add_client(m);
+    GameClient& b = w.add_client(m);
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitWizard, {0.0, 0.0, 0.0}, a.player_id(), a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitWizard, {40.0, 0.0, 0.0}, b.player_id(), b.team()));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const sim::SimWorld& view = a.confirmed_world();
+    const Entity hero = sim::hero_of(view.world(), a.player_id());
+    const Entity courier = sim::courier_of(view.world(), a.player_id());
+    const Entity their_courier = sim::courier_of(view.world(), b.player_id());
+    REQUIRE(courier.is_valid());
+    REQUIRE(their_courier.is_valid());
+    REQUIRE(a.issue_command(Command::move_to(hero, {0.0, 20.0, 0.0}, 6.0)));
+    w.run(1.0);
+    REQUIRE(a.issue_command(Command::buy_item(hero, sim::kItemShortBlade)));       // away from any shop: the stash
+    REQUIRE(a.issue_command(Command::courier_order(courier, sim::kCourierDeliver)));  // legal
+    REQUIRE(b.issue_command(Command::courier_order(courier, sim::kCourierReturn)));   // not b's courier
+    REQUIRE(a.issue_command(Command::courier_order(their_courier, sim::kCourierDeliver)));  // not a's courier
+    w.run(6.0);
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == 2);
+    const auto& sw = w.server->host().match_world(m).world();
+    CHECK(sw.get<sim::components::Inventory>(hero).slots[0].item == sim::kItemShortBlade);
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    const sim::ReplayRecording rec = w.server->export_replay(m);
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("buyback: a client buys its own dead hero back over the network; it replays exactly",
+          "[net][server][buyback]") {
+    World w(46, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.2});
+    const MatchId m = w.server->create_match(11);
+    GameClient& a = w.add_client(m);
+    GameClient& b = w.add_client(m);
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitWizard, {0.0, 0.0, 0.0}, a.player_id(), a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitWizard, {60.0, 0.0, 0.0}, b.player_id(), b.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitFountain, {40.0, 0.0, 0.0}, core::PlayerId{}, b.team()));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const auto& view = a.confirmed_world().world();
+    const Entity hero = sim::hero_of(view, a.player_id());
+    REQUIRE(hero.is_valid());
+    REQUIRE(a.issue_command(Command::move_to(hero, {33.0, 0.0, 0.0}, 6.0)));  // into the enemy's fountain
+    for (int i = 0; i < 100 && !sim::is_dead_hero(view, hero); ++i) w.run(0.1);
+    REQUIRE(sim::is_dead_hero(view, hero));
+    const auto rejected = w.server->stats().commands_rejected;
+    REQUIRE(b.issue_command(Command::buy_back(hero)));  // not b's hero
+    REQUIRE(a.issue_command(Command::buy_back(hero)));
+    w.run(2.0);  // well before the 6 s respawn
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == rejected + 1);
+    const auto& sw = w.server->host().match_world(m).world();
+    CHECK_FALSE(sim::is_dead_hero(sw, hero));
+    CHECK(sim::buyback_cooldown_left(sw, hero, 1.0 / 60.0) > 470.0);
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    const sim::ReplayRecording rec = w.server->export_replay(m);
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("spellbook: clients change their own Arcanist's loadout over the network; it replays exactly",
+          "[net][server][spellbook]") {
+    World w(47, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.2});
+    const MatchId m = w.server->create_match(13);
+    GameClient& a = w.add_client(m);
+    GameClient& b = w.add_client(m);
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_shop({0.0, 0.0, 0.0}, sim::kShopBase, 7.0, a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitArcanist, {1.0, 0.0, 0.0}, a.player_id(), a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kUnitArcanist, {40.0, 0.0, 0.0}, b.player_id(), b.team()));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const sim::SimWorld& view = a.confirmed_world();
+    const Entity hero = sim::hero_of(view.world(), a.player_id());
+    const Entity theirs = sim::hero_of(view.world(), b.player_id());
+    REQUIRE(hero.is_valid());
+    REQUIRE(theirs.is_valid());
+    const std::uint32_t lineup = sim::pack_loadout(4, 5, 3, 6);  // thunderbolt, icicle, ward, blizzard
+    REQUIRE(a.issue_command(Command::set_loadout(hero, lineup)));        // legal: in its base, applies at once
+    REQUIRE(b.issue_command(Command::set_loadout(hero, lineup)));        // not b's hero
+    REQUIRE(b.issue_command(Command::set_loadout(theirs, 0x9012u))); // index 9: the protocol drops it
+    REQUIRE(b.issue_command(Command::set_loadout(theirs, lineup)));      // legal: away from its base, queued
+    w.run(2.0);
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == 1);  // not b's hero (index 9 never reached the server)
+    const auto& sw = w.server->host().match_world(m).world();
+    const sim::GameData& data = *w.server->host().match_world(m).game_data();
+    CHECK(sim::current_loadout(sw, data, hero) == lineup);
+    CHECK(sw.get<sim::components::Spellbook>(theirs).pending == lineup);
+    CHECK(checksum(a.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(checksum(b.confirmed_world()) == checksum(w.server->host().match_world(m)));
+
+    const sim::ReplayRecording rec = w.server->export_replay(m);
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("rts: clients command their own workers and buildings; other rule sets' commands are refused; replay is exact",
+          "[net][server][rts]") {
+    const auto& data = sim::GameData::builtin_rts();
+    World w(46, {.latency_seconds = 0.02, .jitter_seconds = 0.01, .loss_probability = 0.2});
+    const MatchId m = w.server->create_match(12, nullptr, data);
+    net::ClientConfig cc;
+    cc.game_data = data;
+    GameClient& a = w.add_client(m, cc);
+    GameClient& b = w.add_client(m, cc);
+    REQUIRE(w.run_until_joined(30.0));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kRtsHeadquarters, {0.0, 0.0, 0.0}, a.player_id(), a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_resource({0.0, 7.0, 0.0}, 1.0, 0.5, 0, 1500));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kRtsWorker, {3.5, 0.0, 0.0}, a.player_id(), a.team()));
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kRtsWorker, {40.0, 0.0, 0.0}, b.player_id(), b.team()));
+    // b needs a building too, or its team has lost (rts::systems::victory_system) and the server ends the match.
+    w.server->schedule_command(m, SimTick{0}, Command::spawn_from_def(sim::kRtsHabitat, {45.0, 0.0, 0.0}, b.player_id(), b.team()));
+    w.run(0.5);
+    REQUIRE(w.settle(m));
+    w.server->set_ticking(true);
+
+    const sim::SimWorld& view = a.confirmed_world();
+    const std::vector<Entity> mine = units_of(view, a.player_id());
+    REQUIRE(mine.size() == 2);
+    const Entity hq = view.world().has<sim::components::Production>(mine[0]) ? mine[0] : mine[1];
+    const Entity worker = hq == mine[0] ? mine[1] : mine[0];
+    Entity field{};
+    view.world().each<sim::components::ResourceField>([&](Entity e, const sim::components::ResourceField&) { field = e; });
+    REQUIRE(field.is_valid());
+    REQUIRE(a.issue_command(Command::harvest(worker, field)));               // legal
+    REQUIRE(a.issue_command(Command::train(hq, sim::kRtsWorker)));            // legal
+    REQUIRE(b.issue_command(Command::train(hq, sim::kRtsWorker)));            // not b's building
+    REQUIRE(a.issue_command(Command::buy_item(worker, sim::kItemShortBlade)));  // a Dota command in an Rts match
+    w.run(15.0);
+    REQUIRE(w.settle(m));
+    CHECK(w.server->stats().commands_rejected == 2);
+    const auto& server_world = w.server->host().match_world(m);
+    CHECK(sim::rts::resources_of(server_world.world(), a.player_id(), 0) > 0);  // 50 - 50 for the worker + loads
+    CHECK(units_of(server_world, a.player_id()).size() == 3);                  // the trained worker is out
+    CHECK(checksum(a.confirmed_world()) == checksum(server_world));
+    CHECK(checksum(b.confirmed_world()) == checksum(server_world));
+
+    const sim::ReplayRecording rec = w.server->export_replay(m);
+    sim::ReplayPlayer player(rec);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
 TEST_CASE("hud: statuses, scoreboard and economy events reach every client exactly like the replay",
           "[net][server][hud]") {
     // A creep that dies to one fire bolt, so the whole kill -> gold -> XP -> level chain happens in the test.
@@ -948,4 +1223,353 @@ TEST_CASE("hud: statuses, scoreboard and economy events reach every client exact
     CHECK(seen.contains(sim::SimEvent::Type::UnitDied));
     CHECK(seen.contains(sim::SimEvent::Type::GoldEarned));
     CHECK(seen.contains(sim::SimEvent::Type::XpGained));
+}
+
+namespace {
+// Two towers and an ancient behind both (team 0), a tower (team 1), a shop, a camp and a lane each.
+sim::MapDef server_map() {
+    sim::MapDef m;
+    m.trees = {{5.0, -12.0, 0.0}, {6.5, -12.0, 0.0}};
+    m.units = {{sim::kUnitTowerTier1, {-10.0, 0.0, 0.0}, 0, {}, false},
+               {sim::kUnitTowerTier2, {-16.0, 0.0, 0.0}, 0, {0}, false},
+               {sim::kUnitAncient, {-23.0, 0.0, 0.0}, 0, {0, 1}, true},
+               {sim::kUnitTowerTier1, {10.0, 0.0, 0.0}, 1, {}, false}};
+    m.shops = {{{-26.0, 6.0, 0.0}, sim::kShopBase, 7.0, 0}};
+    m.camps = {{sim::kCampWasps, {0.0, -25.0, 0.0}, 3.0}};
+    m.lanes = {{0, sim::kWaveLane, {{-20.0, 10.0, 0.0}, {20.0, 10.0, 0.0}}},
+               {1, sim::kWaveLane, {{20.0, 10.0, 0.0}, {-20.0, 10.0, 0.0}}}};
+    m.hero_starts = {{0, {-28.0, 0.0, 0.0}}, {1, {28.0, 0.0, 0.0}}};
+    return m;
+}
+}  // namespace
+
+TEST_CASE("map: a match from a map spawns it at tick 0; joiners need its hash; clients, replay and a local match agree",
+          "[net][server][map]") {
+    const auto map = std::make_shared<const sim::MapDef>(server_map());
+    World w(43, {.latency_seconds = 0.01});
+    const MatchId m = w.server->create_match(3, nullptr, nullptr, map);
+    GameClient& none = w.add_client(m);  // draws no map
+    net::ClientConfig wrong;
+    wrong.map_hash = sim::map_hash(*map) ^ 1u;
+    GameClient& bad = w.add_client(m, wrong);
+    net::ClientConfig right;
+    right.map_hash = sim::map_hash(*map);
+    GameClient& good = w.add_client(m, right);
+    w.run(3.0);
+    REQUIRE(none.state() == ClientState::Rejected);
+    CHECK(none.reject_reason() == net::RejectReason::MapMismatch);
+    REQUIRE(bad.state() == ClientState::Rejected);
+    CHECK(bad.reject_reason() == net::RejectReason::MapMismatch);
+    REQUIRE(good.joined());
+
+    // The map is on the server's ground: lanes sending waves.
+    const sim::SimWorld& served = w.server->host().match_world(m);
+    CHECK(sim::find_lane(served.world(), 0, 0).is_valid());
+    CHECK(sim::find_lane(served.world(), 1, 0).is_valid());
+    std::size_t walkers = 0;
+    served.world().each<sim::components::LaneWalk>([&](Entity, const sim::components::LaneWalk&) { ++walkers; });
+    CHECK(walkers == 8);
+
+    REQUIRE(w.settle(m));
+    const sim::ReplayRecording replay = w.server->export_replay(m);
+    CHECK(checksum(good.confirmed_world()) == replay.final_checksum);
+    sim::ReplayPlayer player(replay);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+
+    // The same map spawned locally (spawn_map between ticks, as Unreal does) makes the same match: the predicted
+    // entities of the server's ProtectBuilding commands were right.
+    sim::SimWorld local(3);
+    (void)sim::spawn_map(*map, local, [&local](const Command& c) { return local.submit(c); });
+    const std::uint64_t ticks = core::to_u64(w.server->host().match_tick(m));
+    for (std::uint64_t t = 0; t < ticks; ++t) local.tick(SimTick{t});
+    CHECK(checksum(local) == checksum(served));
+}
+
+namespace {
+// The player's hero (a unit owned by it with the hero kind), or an invalid entity.
+Entity hero_of(const sim::SimWorld& world, PlayerId player) {
+    Entity found{};
+    world.world().each<sim::components::UnitInfo>([&](Entity e, const sim::components::UnitInfo& info) {
+        const auto* def = world.game_data()->unit(info.def_id);
+        if (def != nullptr && (def->flags & sim::kUnitFlagHeroPool) != 0 && world.world().has<Owner>(e) &&
+            world.world().get<Owner>(e).player == player) {
+            found = e;
+        }
+    });
+    return found;
+}
+}  // namespace
+
+TEST_CASE("online match: each player asks for one hero of the pool; the server puts it on its team's hero start",
+          "[net][server][map][hero]") {
+    ServerConfig cfg;
+    cfg.client_heroes.enabled = true;
+    World w(44, {.latency_seconds = 0.01}, cfg);
+    const auto map = std::make_shared<const sim::MapDef>(server_map());
+    const MatchId m = w.server->create_match(5, nullptr, nullptr, map);
+    net::ClientConfig cc;
+    cc.map_hash = sim::map_hash(*map);
+    GameClient& first = w.add_client(m, cc);
+    GameClient& second = w.add_client(m, cc);
+    GameClient& third = w.add_client(m, cc);
+    REQUIRE(w.run_until_joined());
+
+    // Positions and stats in the request are ignored: the def and the map decide.
+    for (GameClient* c : {&first, &second, &third}) {
+        Command ask = Command::request_spawn(sim::kUnitAssassin, {0.0, 0.0, 0.0});
+        ask.max_health = 1.0e6;
+        REQUIRE(c->issue_command(ask));
+    }
+    w.run(0.5);
+    REQUIRE(first.issue_command(Command::request_spawn(sim::kUnitWizard, {0.0, 0.0, 0.0})));  // a second hero
+    REQUIRE(first.issue_command(Command::request_spawn(sim::kUnitFootman, {-28.0, 0.0, 0.0})));  // not a hero, no spawns
+    w.run(0.5);
+    CHECK(w.server->stats().commands_rejected == 2);
+
+    const sim::SimWorld& world = w.server->host().match_world(m);
+    std::map<std::int32_t, std::vector<Entity>> heroes_of_team;
+    for (GameClient* c : {&first, &second, &third}) {
+        const Entity hero = hero_of(world, c->player_id());
+        REQUIRE(hero.is_valid());
+        CHECK(world.world().get<sim::components::Team>(hero).id == c->team());
+        CHECK(world.world().get<Health>(hero).max < 1.0e5);
+        heroes_of_team[c->team()].push_back(hero);
+    }
+    // One team got two heroes: the first on the start, the second 2 m from it.
+    REQUIRE(heroes_of_team.size() == 2);
+    for (const auto& [team, heroes] : heroes_of_team) {
+        const core::math::Vec3* start = sim::hero_start(*map, team);
+        REQUIRE(start != nullptr);
+        const auto distance = [&](Entity e) {
+            const core::math::Vec3 p = world.world().get<Position>(e).value;
+            return std::hypot(p.x - start->x, p.y - start->y);
+        };
+        CHECK(distance(heroes[0]) < 0.5);
+        if (heroes.size() == 2) CHECK(std::abs(distance(heroes[1]) - 2.0) < 0.5);
+    }
+}
+
+TEST_CASE("online match: without the policy or without a map, a hero request is a plain (refused) spawn request",
+          "[net][server][hero]") {
+    World plain(45, {.latency_seconds = 0.01});  // policy off
+    const auto map = std::make_shared<const sim::MapDef>(server_map());
+    const MatchId m = plain.server->create_match(5, nullptr, nullptr, map);
+    net::ClientConfig cc;
+    cc.map_hash = sim::map_hash(*map);
+    GameClient& c = plain.add_client(m, cc);
+    REQUIRE(plain.run_until_joined());
+    REQUIRE(c.issue_command(Command::request_spawn(sim::kUnitAssassin, {0.0, 0.0, 0.0})));
+    plain.run(0.5);
+    CHECK(plain.server->stats().commands_rejected == 1);
+    CHECK_FALSE(hero_of(plain.server->host().match_world(m), c.player_id()).is_valid());
+
+    ServerConfig cfg;
+    cfg.client_heroes.enabled = true;
+    World arena(46, {.latency_seconds = 0.01}, cfg);  // policy on, no map
+    const MatchId a = arena.server->create_match(5);
+    GameClient& d = arena.add_client(a);
+    REQUIRE(arena.run_until_joined());
+    REQUIRE(d.issue_command(Command::request_spawn(sim::kUnitAssassin, {0.0, 0.0, 0.0})));
+    arena.run(0.5);
+    CHECK(arena.server->stats().commands_rejected == 1);
+}
+
+TEST_CASE("desync detection: clients check the server's state hashes every second and find none on a fair match",
+          "[net][server][desync]") {
+    ServerConfig cfg;
+    cfg.client_heroes.enabled = true;
+    World w(47, {.latency_seconds = 0.03, .jitter_seconds = 0.01, .loss_probability = 0.1}, cfg);
+    const auto map = std::make_shared<const sim::MapDef>(server_map());
+    const MatchId m = w.server->create_match(9, nullptr, nullptr, map);
+    net::ClientConfig cc;
+    cc.map_hash = sim::map_hash(*map);
+    GameClient& a = w.add_client(m, cc);
+    GameClient& b = w.add_client(m, cc);
+    REQUIRE(w.run_until_joined(20.0));
+    REQUIRE(a.issue_command(Command::request_spawn(sim::kUnitAssassin, {})));
+    REQUIRE(b.issue_command(Command::request_spawn(sim::kUnitWizard, {})));
+    w.run(5.0);
+    GameClient& late = w.add_client(m, cc);  // replays the whole history, hashing it on the way
+    REQUIRE(w.run_until_joined(20.0));
+    REQUIRE(w.settle(m, 60.0));
+    w.run(1.0);  // the last hashes arrive
+    for (GameClient* c : {&a, &b, &late}) {
+        CHECK_FALSE(c->desync_tick().has_value());
+        CHECK(c->state_hashes_checked() >= 4);
+    }
+    CHECK(w.server->stats().desyncs_reported == 0);
+
+    // A client's own replay of the match is the server's and plays back to the same checksum.
+    const sim::ReplayRecording mine = late.export_replay();
+    const sim::ReplayRecording served = w.server->export_replay(m);
+    CHECK(mine.total_ticks == served.total_ticks);
+    CHECK(mine.final_checksum == served.final_checksum);
+    sim::ReplayPlayer player(mine);
+    while (player.step_tick()) {}
+    CHECK(player.final_checksum_matches());
+}
+
+TEST_CASE("desync detection: the server counts and logs a joined client's desync report, not a stranger's",
+          "[net][server][desync]") {
+    World w(48, {.latency_seconds = 0.01});
+    const MatchId m = w.server->create_match(3);
+    // A raw client: a stranger's report first (ignored), then Hello, then a report.
+    auto transport = w.network.create_endpoint();
+    net::ReliableChannel channel(*transport, w.server_transport->local_id(), w.now);
+    const auto pump = [&](double seconds) {
+        const double end = w.now + seconds;
+        while (w.now < end) {
+            net::Datagram d;
+            while (transport->receive(d)) channel.on_datagram(d.payload, w.now);
+            net::ChannelMessage msg;
+            while (channel.receive(msg)) {}
+            channel.update(w.now);
+            w.step();
+        }
+    };
+    REQUIRE(channel.send_reliable(net::encode(net::DesyncReportMsg{60, 1})));
+    pump(0.2);
+    CHECK(w.server->stats().desyncs_reported == 0);
+    net::HelloMsg hello;
+    hello.match_id = m.value();
+    hello.data_hash = sim::GameData::builtin()->hash();
+    REQUIRE(channel.send_reliable(net::encode(hello)));
+    pump(0.2);
+    REQUIRE(w.server->stats().clients_joined == 1);
+    REQUIRE(channel.send_reliable(net::encode(net::DesyncReportMsg{60, 1})));
+    pump(0.2);
+    CHECK(w.server->stats().desyncs_reported == 1);
+}
+
+namespace {
+// The built-in content with a 1 HP ancient: the first lane creep that reaches it decides the match.
+std::shared_ptr<const sim::GameData> fragile_ancient_data() {
+    sim::GameDataTables tables = sim::GameData::builtin()->tables();
+    for (sim::UnitDef& u : tables.units) {
+        if (u.id == sim::kUnitAncient) u.max_health = 1.0;
+    }
+    return sim::GameData::create(std::move(tables));
+}
+
+// Team 1's ancient at the end of team 0's short lane (team 0's own far behind: the winner is the team with an ancient left).
+sim::MapDef ancient_map() {
+    sim::MapDef m;
+    m.units = {{sim::kUnitAncient, {12.0, 0.0, 0.0}, 1, {}, false}, {sim::kUnitAncient, {-40.0, 0.0, 0.0}, 0, {}, false}};
+    m.lanes = {{0, sim::kWaveLane, {{-4.0, 0.0, 0.0}, {9.0, 0.0, 0.0}}}};
+    m.hero_starts = {{0, {-8.0, 0.0, 0.0}}, {1, {16.0, 0.0, 0.0}}};
+    return m;
+}
+}  // namespace
+
+TEST_CASE("match end: a decided match runs the grace time, ends, tells its clients and is forgotten",
+          "[net][server][end]") {
+    const auto data = fragile_ancient_data();
+    REQUIRE(data != nullptr);
+    ServerConfig cfg;
+    cfg.match_end_grace_seconds = 2.0;
+    World w(49, {.latency_seconds = 0.02}, cfg);
+    const auto map = std::make_shared<const sim::MapDef>(ancient_map());
+    const MatchId m = w.server->create_match(4, nullptr, data, map);
+    net::ClientConfig cc;
+    cc.game_data = data;
+    cc.map_hash = sim::map_hash(*map);
+    GameClient& a = w.add_client(m, cc);
+    GameClient& b = w.add_client(m, cc);
+    REQUIRE(w.run_until_joined());
+
+    const double end = w.now + 60.0;
+    while (w.now < end && !(a.match_end() && b.match_end())) w.step();
+    REQUIRE(a.match_end().has_value());
+    REQUIRE(b.match_end().has_value());
+    const net::MatchEndedMsg ended = *a.match_end();
+    CHECK(ended.reason == net::MatchEndReason::Decided);
+    CHECK(ended.winner_team == 0);
+    CHECK(ended.match_id == m.value());
+    // Everything up to the end is confirmed on the client, and it saw the ancient fall.
+    CHECK(core::to_u64(a.confirmed_tick()) == ended.end_tick);
+    CHECK(sim::match_result(a.confirmed_world().world()).has_value());
+
+    const std::vector<server::FinishedMatch> finished = w.server->take_finished_matches();
+    REQUIRE(finished.size() == 1);
+    CHECK(finished[0].match == m);
+    CHECK(finished[0].end_tick == ended.end_tick);
+    CHECK(finished[0].winner_team == 0);
+    CHECK(finished[0].replay.total_ticks == ended.end_tick);
+    CHECK(finished[0].replay.final_checksum == checksum(a.confirmed_world()));
+    CHECK(w.server->take_finished_matches().empty());  // each once
+    CHECK(w.server->stats().matches_finished == 1);
+
+    // The clients are dropped (once they acknowledged the end), the match forgotten, a late joiner refused.
+    w.run(1.0);
+    CHECK(w.server->stats().clients_dropped == 2);
+    CHECK_FALSE(w.server->has_match(m));
+    GameClient& late = w.add_client(m, cc);
+    w.run(1.0);
+    REQUIRE(late.state() == ClientState::Rejected);
+    CHECK(late.reject_reason() == net::RejectReason::UnknownMatch);
+}
+
+TEST_CASE("match end: a match its players all left ends as abandoned after the timeout; one never joined waits",
+          "[net][server][end]") {
+    ServerConfig cfg;
+    cfg.empty_match_timeout_seconds = 1.0;
+    World w(50, {.latency_seconds = 0.01}, cfg);
+    const MatchId played = w.server->create_match(1);
+    const MatchId waiting = w.server->create_match(2);
+    GameClient& a = w.add_client(played);
+    REQUIRE(w.run_until_joined());
+    w.run(0.5);
+    a.disconnect(w.now);
+    w.run(0.5);
+    CHECK(w.server->take_finished_matches().empty());  // within the timeout
+    w.run(1.0);
+    const std::vector<server::FinishedMatch> finished = w.server->take_finished_matches();
+    REQUIRE(finished.size() == 1);
+    CHECK(finished[0].match == played);
+    CHECK(finished[0].reason == net::MatchEndReason::Abandoned);
+    CHECK(finished[0].winner_team == -1);
+    w.run(0.5);
+    CHECK_FALSE(w.server->has_match(played));
+    CHECK(w.server->has_match(waiting));  // nobody ever joined it: it waits for its players
+}
+
+TEST_CASE("late join: a client catches up a long history over several updates and converges", "[net][server][join]") {
+    World w(51, {.latency_seconds = 0.02});
+    const auto map = std::make_shared<const sim::MapDef>(server_map());
+    const MatchId m = w.server->create_match(6, nullptr, nullptr, map);
+    w.run(40.0);  // 2400 ticks of waves before anyone comes
+    net::ClientConfig cc;
+    cc.map_hash = sim::map_hash(*map);
+    cc.max_catchup_ticks_per_update = 50;
+    GameClient& late = w.add_client(m, cc);
+    REQUIRE(w.run_until_joined());
+    // Right after the history arrived the client is still behind: it catches up 50 ticks per update.
+    bool seen_behind = false;
+    for (int i = 0; i < 200 && !seen_behind; ++i) {
+        w.step();
+        seen_behind = core::to_u64(late.confirmed_tick()) > 0 &&
+                      core::to_u64(late.confirmed_tick()) + 500 < core::to_u64(w.server->host().match_tick(m));
+    }
+    CHECK(seen_behind);
+    REQUIRE(w.settle(m, 60.0));
+    CHECK(checksum(late.confirmed_world()) == checksum(w.server->host().match_world(m)));
+    CHECK(late.joined());
+    w.run(0.5);
+    CHECK(late.state_hashes_checked() >= 40);
+    CHECK_FALSE(late.desync_tick().has_value());
+}
+
+TEST_CASE("wait for the first player: a match does not tick until someone joined", "[net][server][join]") {
+    ServerConfig cfg;
+    cfg.wait_for_first_player = true;
+    World w(52, {.latency_seconds = 0.01}, cfg);
+    const MatchId m = w.server->create_match(7);
+    w.run(2.0);
+    CHECK(core::to_u64(w.server->host().match_tick(m)) == 0);
+    GameClient& a = w.add_client(m);
+    REQUIRE(w.run_until_joined());
+    w.run(1.0);
+    CHECK(core::to_u64(w.server->host().match_tick(m)) > 30);
+    CHECK(a.joined());
 }

@@ -20,6 +20,26 @@ add_executable(thalassa_sim_tests
     crowd_tests.cpp
     chase_tests.cpp
     obstacle_tests.cpp
+    vision_tests.cpp
+    item_tests.cpp
+    courier_tests.cpp
+    item_order_tests.cpp
+    dota_map_tests.cpp
+    beast_ability_tests.cpp
+    wizard_ability_tests.cpp
+    arcanist_tests.cpp
+    cheat_tests.cpp
+    assassin_ability_tests.cpp
+    neutral_creep_tests.cpp
+    lane_creep_tests.cpp
+    lane_wave_tests.cpp
+    map_def_tests.cpp
+    fountain_tests.cpp
+    respawn_tests.cpp
+    rune_tests.cpp
+    kill_streak_tests.cpp
+    auto_attack_tests.cpp
+    rts_tests.cpp
 )
 
 target_link_libraries(thalassa_sim_tests

@@ -3,7 +3,7 @@
 #include <cstring>
 #include <vector>
 
-#include "thalassa/sim/components.hpp"
+#include "thalassa/sim/snapshot_components.hpp"
 
 namespace thalassa::net {
 
@@ -102,14 +102,9 @@ void save_delta(const SimWorld& baseline, const SimWorld& current, core::PlayerI
     });
     writer.write_pod_array<Entity>(std::span<const Entity>(destroyed_entities));
 
-    save_component_delta<sim::components::Position>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::Velocity>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::Destination>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::Team>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::Owner>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::Health>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::CombatStats>(baseline, current, viewer, filter, writer);
-    save_component_delta<sim::components::Projectile>(baseline, current, viewer, filter, writer);
+    sim::SnapshotComponents::for_each([&](auto tag) {
+        save_component_delta<typename decltype(tag)::type>(baseline, current, viewer, filter, writer);
+    });
 }
 
 void apply_delta(SimWorld& world, ByteReader& reader) {
@@ -120,16 +115,13 @@ void apply_delta(SimWorld& world, ByteReader& reader) {
         }
     }
 
-    apply_component_delta<sim::components::Position>(world.world(), reader);
-    apply_component_delta<sim::components::Velocity>(world.world(), reader);
-    apply_component_delta<sim::components::Destination>(world.world(), reader);
-    apply_component_delta<sim::components::Team>(world.world(), reader);
-    apply_component_delta<sim::components::Owner>(world.world(), reader);
-    apply_component_delta<sim::components::Health>(world.world(), reader);
-    apply_component_delta<sim::components::CombatStats>(world.world(), reader);
-    apply_component_delta<sim::components::Projectile>(world.world(), reader);
+    sim::SnapshotComponents::for_each(
+        [&](auto tag) { apply_component_delta<typename decltype(tag)::type>(world.world(), reader); });
 
+    // Derived state, as after load_world: spatial index, obstacles in the nav working grids, vision.
     world.rebuild_spatial_index();
+    world.resync_nav();
+    world.refresh_vision();
 }
 
 }  // namespace thalassa::net

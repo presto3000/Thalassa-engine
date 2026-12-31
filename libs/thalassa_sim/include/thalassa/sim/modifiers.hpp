@@ -52,12 +52,21 @@ struct ModifierDef {
     core::Scalar attack_damage_add = 0.0;
     core::Scalar move_speed_pct = 0.0;    // +0.25 = 25 % faster, -0.3 = 30 % slower (summed over all modifiers)
     core::Scalar attack_speed_pct = 0.0;  // +0.5 = attacks 50 % faster (cooldown / 1.5)
+    core::Scalar attack_damage_pct = 0.0;  // of the base attack damage (level included, items and buffs not): +1 = double
+    core::Scalar mana_cost_pct = 0.0;      // -0.3 = abilities and items cost 30 % less mana
+    core::Scalar cooldown_pct = 0.0;       // -0.3 = cooldowns started meanwhile are 30 % shorter
     std::uint32_t state_flags = 0;
 
     // Periodic damage (poison), dealt through apply_damage as the modifier's source; scaled by stacks.
     core::Scalar pulse_interval_seconds = 0.0;  // 0 = none
     core::Scalar pulse_damage = 0.0;
     components::DamageType pulse_type = components::DamageType::Magical;
+
+    // Restoration, every tick: fractions of max health / max mana per second. A restoring modifier ends early once both
+    // pools are full (Dota's regeneration rune).
+    core::Scalar health_regen_pct = 0.0;
+    core::Scalar mana_regen_pct = 0.0;
+    bool breaks_on_damage = false;  // ends when the unit is damaged, except by lane and neutral creeps
 };
 
 class ModifierCatalog {
@@ -84,6 +93,13 @@ inline constexpr std::uint32_t kModSilence = 5;     // silenced, 4 s
 inline constexpr std::uint32_t kModDisarm = 6;      // disarmed, 4 s
 inline constexpr std::uint32_t kModArmorBreak = 7;  // -1 armor per stack, up to 5 stacks, 10 s
 inline constexpr std::uint32_t kModHaste = 8;       // buff: +25 % move speed, +30 % attack speed, 6 s
+inline constexpr std::uint32_t kModFrenzy = 9;      // buff per stack (up to 3): +25 % attack speed, +8 damage, +8 % move speed
+inline constexpr std::uint32_t kModArcaneWard = 10; // buff: +6 armor, +30 % magic resistance, 4 s (the Arcanist's ward)
+// The power runes' buffs (runes.hpp, docs/runes.md).
+inline constexpr std::uint32_t kModRuneHaste = 11;         // +80 % move speed, 22 s
+inline constexpr std::uint32_t kModRuneDoubleDamage = 12;  // +100 % base attack damage, 45 s
+inline constexpr std::uint32_t kModRuneRegeneration = 13;  // 6 % health and mana per second, 30 s, broken by damage
+inline constexpr std::uint32_t kModRuneArcane = 14;        // -30 % mana costs and cooldowns, 50 s
 
 [[nodiscard]] const ModifierCatalog& builtin_catalog();
 
@@ -104,10 +120,13 @@ core::ecs::Entity apply_modifier(core::ecs::World& world, const ModifierCatalog&
 std::size_t dispel_debuffs(core::ecs::World& world, const ModifierCatalog& catalog, core::ecs::Entity target,
                            DispelLevel level);
 
+// Removes every modifier on `target` (buffs and debuffs alike: a hero's death purges them). Returns how many.
+std::size_t remove_modifiers(core::ecs::World& world, core::ecs::Entity target);
+
 namespace systems {
 // Once per tick, after commands: removes modifiers whose target is gone, runs periodic effects (through
-// apply_damage), counts down and removes expired ones. Modifiers are processed in entity order.
-void modifier_system(core::ecs::World& world, const ModifierCatalog& catalog);
+// apply_damage) and restoration, counts down and removes expired ones. Modifiers are processed in entity order.
+void modifier_system(core::ecs::World& world, const ModifierCatalog& catalog, core::Scalar tick_duration_seconds);
 }  // namespace systems
 
 }  // namespace thalassa::sim

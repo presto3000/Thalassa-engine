@@ -185,8 +185,7 @@ void ReplayRecorder::set_nav_map(std::shared_ptr<const nav::NavMap> map) {
 
 std::vector<core::ecs::Entity> ReplayRecorder::submit(const Command& command) {
     rec_.commands.add(sim_.ticks_simulated(), command);
-    const CommandContext context = sim_.command_context();
-    return apply_commands(sim_.world(), {command}, &context);
+    return sim_.submit(command);
 }
 
 ReplayRecording ReplayRecorder::finish() const {

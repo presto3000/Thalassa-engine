@@ -7,6 +7,8 @@
 #include "thalassa/sim/footprint.hpp"
 #include "thalassa/sim/kills.hpp"
 #include "thalassa/sim/stats.hpp"
+#include "thalassa/sim/systems/movement.hpp"
+#include "thalassa/sim/vision.hpp"
 #include "thalassa/sim/nav/path_planner.hpp"
 
 namespace thalassa::sim::systems {
@@ -21,17 +23,7 @@ using components::Path;
 using components::Position;
 using components::Velocity;
 
-namespace {
-void stop_walking(core::ecs::World& world, Entity e) {
-    if (world.has<Path>(e)) world.remove<Path>(e);
-    if (world.has<Destination>(e)) {
-        world.remove<Destination>(e);
-        world.emplace<Velocity>(e, Velocity{Vec3{0.0, 0.0, 0.0}});
-    }
-}
-}  // namespace
-
-void chase_system(core::ecs::World& world, nav::PathPlanner* planner) {
+void chase_system(core::ecs::World& world, nav::PathPlanner* planner, const Vision* vision, core::Scalar range_buffer) {
     std::vector<Entity> chasers;
     world.each<Chase>([&](Entity e, Chase&) { chasers.push_back(e); });
 
@@ -53,12 +45,29 @@ void chase_system(core::ecs::World& world, nav::PathPlanner* planner) {
             continue;
         }
 
+        // Lost in the fog: walk to where the team last saw it, and stop there.
+        if (!can_see(world, vision, e, target)) {
+            world.remove<Chase>(e);
+            if (world.has<Path>(e)) world.remove<Path>(e);
+            world.emplace<Destination>(e, Destination{chase.last_seen, chase.speed, 0.5});
+            if (planner != nullptr) planner->plan(world, e);
+            continue;
+        }
+
         const Vec3 me = world.get<Position>(e).value;
         const Vec3 them = world.get<Position>(target).value;
+        chase.last_seen = them;
         const core::Scalar reach = get_stats(world, e).attack_range * kChaseReachFraction;
         const core::Scalar dist = attack_distance(world, target, me);
 
-        if (dist <= reach) {
+        // In reach, or already swinging at it while it is within attack range + the range buffer (a target stepping
+        // away must not make the attacker walk, which would drop the swing: combat attacks standing only; Dota's
+        // attack range buffer, systems/combat.hpp).
+        const bool swinging_at_it = world.has<components::AttackState>(e) &&
+                                    world.get<components::AttackState>(e).phase == components::AttackState::kWindup &&
+                                    world.get<components::AttackState>(e).target == target &&
+                                    dist <= get_stats(world, e).attack_range + range_buffer;
+        if (dist <= reach || swinging_at_it) {
             stop_walking(world, e);
             chase.ticks_since_plan = Chase::kMinReplanTicks;  // re-engage promptly if it walks away
             world.get<Chase>(e) = chase;

@@ -53,6 +53,37 @@ const ModifierCatalog& builtin_catalog() {
         d.id = kModHaste; d.name = "haste"; d.duration_seconds = 6.0; d.debuff = false;
         d.move_speed_pct = 0.25; d.attack_speed_pct = 0.3;
         c.add(d);
+
+        d = {};
+        d.id = kModFrenzy; d.name = "frenzy"; d.duration_seconds = 10.0; d.debuff = false;
+        d.stacking = Stacking::Stack; d.max_stacks = 3;  // the Beast's ultimate applies one stack per level
+        d.attack_speed_pct = 0.25; d.attack_damage_add = 8.0; d.move_speed_pct = 0.08;
+        c.add(d);
+
+        d = {};
+        d.id = kModArcaneWard; d.name = "arcane ward"; d.duration_seconds = 4.0; d.debuff = false;
+        d.armor_add = 6.0; d.magic_resist_add = 0.3;  // the Arcanist's ward (docs/arcanist_abilities.md)
+        c.add(d);
+
+        d = {};
+        d.id = kModRuneHaste; d.name = "haste rune"; d.duration_seconds = 22.0; d.debuff = false;
+        d.move_speed_pct = 0.8;
+        c.add(d);
+
+        d = {};
+        d.id = kModRuneDoubleDamage; d.name = "double damage rune"; d.duration_seconds = 45.0; d.debuff = false;
+        d.attack_damage_pct = 1.0;
+        c.add(d);
+
+        d = {};
+        d.id = kModRuneRegeneration; d.name = "regeneration rune"; d.duration_seconds = 30.0; d.debuff = false;
+        d.health_regen_pct = 0.06; d.mana_regen_pct = 0.06; d.breaks_on_damage = true;
+        c.add(d);
+
+        d = {};
+        d.id = kModRuneArcane; d.name = "arcane rune"; d.duration_seconds = 50.0; d.debuff = false;
+        d.mana_cost_pct = -0.3; d.cooldown_pct = -0.3;
+        c.add(d);
         return c;
     }();
     return catalog;
@@ -73,6 +104,20 @@ Entity find_existing(World& world, Entity target, std::uint32_t def) {
         if (m.target == target && m.def == def && (!best.is_valid() || e.index() < best.index())) best = e;
     });
     return best;
+}
+
+// One tick of a restoring modifier. True when both pools are full: it has nothing left to do.
+bool restore(World& world, const ModifierDef& def, Entity target, Scalar dt) {
+    components::Health& health = world.get<components::Health>(target);
+    if (health.current <= 0.0) return false;  // dying this tick: nothing brings it back
+    health.current = std::min(health.max, health.current + health.max * def.health_regen_pct * dt);
+    bool full = health.current >= health.max;
+    if (world.has<components::Mana>(target)) {
+        components::Mana& mana = world.get<components::Mana>(target);
+        mana.current = std::min(mana.max, mana.current + mana.max * def.mana_regen_pct * dt);
+        full = full && mana.current >= mana.max;
+    }
+    return full;
 }
 
 }  // namespace
@@ -118,6 +163,7 @@ Entity apply_modifier(World& world, const ModifierCatalog& catalog, const Modifi
     m.pulse_ticks_left = m.pulse_interval;
     m.source_team = source_team;
     m.source_player = source_player;
+    m.flags = def->breaks_on_damage ? Modifier::kBreaksOnDamage : 0u;
     const Entity e = world.create_entity();
     world.emplace<Modifier>(e, m);
     return e;
@@ -136,9 +182,18 @@ std::size_t dispel_debuffs(World& world, const ModifierCatalog& catalog, Entity 
     return doomed.size();
 }
 
+std::size_t remove_modifiers(World& world, Entity target) {
+    std::vector<Entity> doomed;
+    world.each<Modifier>([&](Entity e, const Modifier& m) {
+        if (m.target == target) doomed.push_back(e);
+    });
+    for (const Entity e : doomed) world.destroy_entity(e);
+    return doomed.size();
+}
+
 namespace systems {
 
-void modifier_system(World& world, const ModifierCatalog& catalog) {
+void modifier_system(World& world, const ModifierCatalog& catalog, Scalar dt) {
     // Entity order, collected first (pulses destroy / change other pools while we work).
     std::vector<Entity> all;
     world.each<Modifier>([&all](Entity e, const Modifier&) { all.push_back(e); });
@@ -167,6 +222,10 @@ void modifier_system(World& world, const ModifierCatalog& catalog) {
                 damage.source_player = m.source_player;
                 (void)apply_damage(world, damage);
             }
+        }
+        if (m.ticks_left > 0 && (def->health_regen_pct > 0.0 || def->mana_regen_pct > 0.0) &&
+            world.has<components::Health>(m.target) && restore(world, *def, m.target, dt)) {
+            m.ticks_left = 0;
         }
         if (m.ticks_left <= 0) {
             world.destroy_entity(e);

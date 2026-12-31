@@ -6,15 +6,9 @@
 
 namespace thalassa::net {
 
-void PredictedClient::reconcile(core::SimTick authoritative_tick, const sim::CommandLog& authoritative_log) {
+void PredictedClient::advance_confirmed(core::SimTick authoritative_tick, const sim::CommandLog& authoritative_log) {
     THALASSA_ASSERT_MSG(core::to_u64(authoritative_tick) >= core::to_u64(confirmed_tick_),
-                         "PredictedClient::reconcile: authoritative_tick moved backwards");
-
-    // 1-2: replay confirmed_world_ forward using the AUTHORITATIVE record
-    // for every tick between where it currently stands and
-    // authoritative_tick — this is the actual correction, since
-    // authoritative_log may contain commands (from other players) the
-    // client didn't know about when it predicted through these ticks.
+                         "PredictedClient: authoritative_tick moved backwards");
     while (core::to_u64(confirmed_tick_) < core::to_u64(authoritative_tick)) {
         const auto t = core::to_u64(confirmed_tick_);
         const auto* commands = authoritative_log.commands_at(t);
@@ -25,6 +19,15 @@ void PredictedClient::reconcile(core::SimTick authoritative_tick, const sim::Com
         }
         confirmed_tick_ = confirmed_tick_ + 1;
     }
+}
+
+void PredictedClient::reconcile(core::SimTick authoritative_tick, const sim::CommandLog& authoritative_log) {
+    // 1-2: replay confirmed_world_ forward using the AUTHORITATIVE record
+    // for every tick between where it currently stands and
+    // authoritative_tick — this is the actual correction, since
+    // authoritative_log may contain commands (from other players) the
+    // client didn't know about when it predicted through these ticks.
+    advance_confirmed(authoritative_tick, authoritative_log);
 
     // 3: rebuild predicted_world_ as a copy of the now-corrected
     // confirmed_world_, via the existing (already-tested) snapshot

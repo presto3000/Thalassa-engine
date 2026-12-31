@@ -1,11 +1,14 @@
+#include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/replay.hpp"
 #include "thalassa/sim/sim_world.hpp"
+#include "thalassa/sim/snapshot_components.hpp"
 
 using thalassa::core::ecs::Entity;
 using thalassa::core::serialization::ByteReader;
@@ -68,6 +71,39 @@ TEST_CASE("save_world/load_world round-trips an empty world", "[replay]") {
 
     REQUIRE(restored.ticks_simulated() == 0);
     REQUIRE(restored.world().alive_count() == 0);
+}
+
+TEST_CASE("save_world/load_world carry every SnapshotComponents pool, each into its own type", "[replay]") {
+    // One entity per listed type, holding only that component: after a load each pool must hold exactly its own
+    // entity (a type missing from the walk, or save and load walking in different orders, would break this).
+    SimWorld original(1);
+    std::vector<Entity> owners;
+    thalassa::sim::SnapshotComponents::for_each([&](auto tag) {
+        using T = typename decltype(tag)::type;
+        const Entity e = original.world().create_entity();
+        original.world().emplace<T>(e, T{});
+        owners.push_back(e);
+    });
+    REQUIRE(owners.size() == thalassa::sim::SnapshotComponents::size);
+
+    ByteWriter writer;
+    thalassa::sim::save_world(original, writer);
+    SimWorld restored(2);
+    ByteReader reader(writer.bytes());
+    thalassa::sim::load_world(restored, reader);
+    REQUIRE(reader.at_end());
+
+    std::size_t index = 0;
+    thalassa::sim::SnapshotComponents::for_each([&](auto tag) {
+        using T = typename decltype(tag)::type;
+        REQUIRE(restored.world().component_count<T>() == 1);
+        REQUIRE(restored.world().has<T>(owners[index]));
+        ++index;
+    });
+
+    ByteWriter again;
+    thalassa::sim::save_world(restored, again);
+    REQUIRE(std::ranges::equal(again.bytes(), writer.bytes()));
 }
 
 TEST_CASE("save_world/load_world round-trips entities, components, RNG, and tick count", "[replay]") {
