@@ -8,20 +8,32 @@
 #include "thalassa/core/random.hpp"
 #include "thalassa/core/types.hpp"
 #include "thalassa/sim/abilities.hpp"
+#include "thalassa/sim/buildings.hpp"
 #include "thalassa/sim/commands.hpp"
+#include "thalassa/sim/courier.hpp"
 #include "thalassa/sim/economy.hpp"
 #include "thalassa/sim/game_data.hpp"
+#include "thalassa/sim/items.hpp"
+#include "thalassa/sim/kill_streaks.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/events.hpp"
 #include "thalassa/sim/nav/nav_map.hpp"
 #include "thalassa/sim/nav/path_planner.hpp"
 #include "thalassa/sim/spatial_index.hpp"
+#include "thalassa/sim/systems/attack_move.hpp"
 #include "thalassa/sim/systems/chase.hpp"
 #include "thalassa/sim/systems/combat.hpp"
 #include "thalassa/sim/systems/crowd.hpp"
 #include "thalassa/sim/modifiers.hpp"
 #include "thalassa/sim/stats.hpp"
 #include "thalassa/sim/systems/movement.hpp"
+#include "thalassa/sim/item_orders.hpp"
+#include "thalassa/sim/respawn.hpp"
+#include "thalassa/sim/systems/lane_creeps.hpp"
+#include "thalassa/sim/systems/lane_waves.hpp"
+#include "thalassa/sim/systems/neutrals.hpp"
+#include "thalassa/sim/trees.hpp"
+#include "thalassa/sim/vision.hpp"
 
 // SimWorld: the deterministic simulation state for one match/instance.
 // Wraps thalassa_core's ECS World with the pieces every simulation needs
@@ -30,23 +42,51 @@
 // instances per process (Milestone 3's "multiple concurrent game
 // instances" requirement) without any shared mutable state between them.
 //
-// tick() runs, in this fixed order every tick:
-//   1. apply_commands   — Command buffer -> World mutations (spawns, move orders)
-//      (with a nav map: each MoveTo is routed here, see set_nav_map)
-//   1a. obstacle sync   — new/removed Obstacles update the nav working grids; broken routes are replanned
-//   1b. chase_system     — attack orders: walk toward / stop at range of the target
-//   2. steering_system   — Destination (+ Path) -> desired Velocity
-//   3. integration_system — Velocity -> Position (moves units AND projectiles)
-//   4. spatial index rebuild — so the rest of this tick's queries see
-//      this tick's post-movement positions
-//   4b. crowd_system     — units with a Radius push apart; stalled orders end. If anyone was
-//      moved the spatial index is rebuilt once more (see systems/crowd.hpp)
-//   5. combat_system     — cooldowns tick down, in-range attacks fire (may spawn projectiles)
-//   6. projectile_collision_system — moving projectiles check for hits, apply damage, expire
-//   7. death_system      — remove anything whose Health reached zero
-// Every later milestone's systems insert into this same fixed sequence,
-// never run in parallel with it — see determinism rule 4 in
-// docs/floating_point_policy.md.
+// tick() runs the simulation core in this fixed order every tick, and at the six named phases (rules/rules.hpp) the
+// systems of the match's rule set (GameData::rule_set; rules/moba_rules.hpp: Dota 2, rules/rts_rules.hpp: StarCraft 2
+// style; docs/rule_sets.md):
+//   1.  apply_commands        - Command buffer -> World mutations (spawns, orders, casts, learns, modifiers, and the
+//                               rule set's commands: items for Moba, harvest / train / build for Rts); commands the rule
+//                               set does not accept are skipped
+//   1a. casting_system        - cast points count down, stunned / silenced casters are interrupted, finished casts
+//                               happen (abilities.hpp): right after the commands, so a cast after its cast point acts
+//                               like an instant one cast this tick
+//       modifier_system       - status effects tick (periodic damage, expiry)
+//       [before_stats]        - Moba: item_system (item cooldowns / backpack delays, item max health / mana, regen)
+//   1c. stats_system          - derived Stats (base + modifiers + items) refreshed once, before anything reads them
+//   1d. ability_system        - mana regeneration, ability cooldowns count down
+//   1f. tree_system           - cut trees count down and grow back where no unit stands (trees.hpp)
+//       [economy]             - Moba: income (passive gold), neutral camps spawn, lane waves spawn and walk on, the
+//                               courier's deliveries; Rts: construction, production (new units walk to the rally point).
+//                               Walks they start are routed at 2a of this tick
+//   2.  obstacle sync         - new/removed Obstacles update the nav working grids; broken routes are replanned
+//   2a. route MoveTo orders   - (with a nav map) each MoveTo issued since the last tick is planned, in order:
+//                               first those submit()ted between ticks, then this tick's commands, then the economy
+//                               phase's walks; flying units (components::Flying) fly straight and are not routed
+//       [before_movement]     - Moba: neutral creep AI (aggro, leash, the walk home), lane creep AI (hero aggro, giving
+//                               up a chase)
+//   2b. attack_move_system    - attack-move orders: stop the walk to fight an enemy in acquisition range (a Chase;
+//                               lane creeps by their target priority), walk on when the fight is over, end at the goal
+//   3.  chase_system          - attack orders: walk toward / stop at range of the target
+//       [after_orders]        - Moba: item orders (walk within reach, drop / give / pick up); Rts: harvesting (walk,
+//                               gather, carry, deliver), build orders (a worker at its site starts the building)
+//   4.  steering_system       - Destination (+ Path) -> desired Velocity (a unit in an attack's backswing waits)
+//   5.  integration_system    - Velocity -> Position (moves units AND projectiles); leap_system: leaping units fly,
+//                               land and hit around the landing
+//   6.  spatial index rebuild, then crowd_system (separation; rebuild again if anyone moved)
+//   7.  combat_system         - cooldowns, windups, in-range attacks (may spawn projectiles), backswings
+//       [after_combat]        - Moba: a hero starting an attack on an enemy hero draws the aggro of that hero's lane
+//                               creeps nearby
+//   8.  projectile_system     - attack projectiles home on their target and hit only it, or fizzle / expire
+//   9.  death_system          - remove anything at 0 Health; credited kills collected in last_tick_kills()
+//       [after_death]         - Moba: respawn (dead heroes leave the map / come back), the match (a fallen ancient),
+//                               kill streaks, bounties (last-hit gold, scoreboard), experience (shared XP, level-ups);
+//                               Rts: victory (a team without buildings loses)
+//   12. vision rebuild        - every team's fog-of-war grid from the end-of-tick state (vision.hpp; derived, not
+//                               saved): what the NEXT tick's commands, chase and combat (and anything submitted
+//                               before it) see
+// Every later milestone's systems insert into this same fixed sequence (the core, or a rule set's phase), never run in
+// parallel with it — see determinism rule 4 in docs/floating_point_policy.md.
 
 namespace thalassa::sim {
 
@@ -63,19 +103,21 @@ public:
         THALASSA_ASSERT_MSG(ticks_simulated_ == 0, "SimWorld::set_nav_map: set the nav map before the first tick");
         nav_map_ = std::move(map);
         planner_ = nav_map_ ? std::make_unique<nav::PathPlanner>(nav_map_) : nullptr;
+        refresh_vision();  // a fresh world sees like a loaded snapshot of it would
     }
     // The match's content: unit definitions and status-effect definitions (game_data.hpp). Match setup like the
     // nav map: set before the first tick, identical on every peer (the hash goes into snapshots and the
     // handshake). Defaults to GameData::builtin().
     void set_game_data(std::shared_ptr<const GameData> data) {
         game_data_ = data ? std::move(data) : GameData::builtin();
+        refresh_vision();
     }
     [[nodiscard]] const std::shared_ptr<const GameData>& game_data() const noexcept { return game_data_; }
     [[nodiscard]] std::uint64_t data_hash() const noexcept { return game_data_->hash(); }
 
-    // Everything apply_commands needs besides the world (map, rules, events, game data). Callers that apply
-    // commands by hand (tests, ReplayRecorder::submit) should pass this so PlaceBuilding / spawn-from-def /
-    // ApplyModifier behave exactly as inside tick().
+    // Everything apply_commands needs besides the world (map, rules, events, game data). To apply a command
+    // between ticks use submit(), which also routes MoveTo orders; passing this context to apply_commands by hand
+    // is for tests that want exactly that and nothing more.
     [[nodiscard]] CommandContext command_context() {
         CommandContext context;
         context.map = nav_map_.get();
@@ -83,6 +125,7 @@ public:
         context.events = &events_;
         context.data = game_data_.get();
         context.tick_duration_seconds = tick_duration_seconds_;
+        context.vision = &vision_;
         return context;
     }
 
@@ -106,6 +149,18 @@ public:
         if (planner_) (void)planner_->nav_world().sync(ecs_world_);
     }
 
+    // Applies `command` NOW, between ticks (an engine integration needs spawned entity handles right away), with
+    // the same result as passing it to the next tick(): commands are applied first thing in a tick and nothing runs
+    // between ticks, and a MoveTo is routed by that tick at step 2a, after the submitted orders before it and
+    // before the tick's own commands. This keeps a match driven by submit() identical to its replay (ReplayRecorder
+    // logs submitted commands for the next tick). Returns spawned entities (see apply_commands).
+    std::vector<core::ecs::Entity> submit(const Command& command) {
+        const CommandContext context = command_context();
+        std::vector<core::ecs::Entity> spawned = apply_commands(ecs_world_, {command}, &context);
+        request_route(command);
+        return spawned;
+    }
+
     // Convenience overload for callers with no commands this tick (e.g.
     // Milestone 1's movement-only tests/sandbox) — equivalent to
     // tick(current_tick, {}).
@@ -116,56 +171,7 @@ public:
     // state, commands applied this tick) per the determinism requirement —
     // no wall-clock reads, no non-deterministic container iteration, no
     // floating-point outside thalassa::core::math::strictfp.
-    void tick(core::SimTick current_tick, const std::vector<Command>& commands) {
-        (void)current_tick;
-        events_.set_current_tick(ticks_simulated_);
-        const core::Scalar dt = tick_duration_seconds_;
-
-        const CommandContext context = command_context();
-        (void)apply_commands(ecs_world_, commands, &context);
-
-        // Effects tick (periodic damage, expiry), then every unit's current stats (base + modifiers) are refreshed,
-        // once per tick, before anything reads them.
-        systems::modifier_system(ecs_world_, game_data_->modifiers());
-        systems::stats_system(ecs_world_, &game_data_->modifiers());
-        systems::ability_system(ecs_world_, dt);  // mana regeneration, ability cooldowns
-        systems::income_system(ecs_world_, *game_data_, ticks_simulated_ + 1, dt);  // passive gold (paid on the tick that completes each interval)
-
-        // Obstacles that appeared/disappeared (commands above, deaths last tick): update the working
-        // grids, then repair the routes that the change broke, before new orders are planned.
-        if (planner_) {
-            const nav::ObstacleSyncResult change = planner_->nav_world().sync(ecs_world_);
-            (void)planner_->repair_routes(ecs_world_, change);
-        }
-
-        // Route every move order issued this tick (in command order: deterministic).
-        if (planner_) {
-            for (const Command& command : commands) {
-                if (command.type != Command::Type::MoveTo) continue;
-                if (ecs_world_.is_alive(command.entity) && ecs_world_.has<components::Destination>(command.entity)) {
-                    if (ecs_world_.has<components::Path>(command.entity)) ecs_world_.remove<components::Path>(command.entity);
-                    planner_->plan(ecs_world_, command.entity);
-                }
-            }
-        }
-
-        systems::chase_system(ecs_world_, planner_.get());
-        systems::steering_system(ecs_world_, dt, planner_.get());
-        systems::integration_system(ecs_world_, dt);
-        spatial_index_.rebuild(ecs_world_);
-        if (systems::crowd_system(ecs_world_, spatial_index_, nav_world(), dt)) {
-            spatial_index_.rebuild(ecs_world_);
-        }
-
-        systems::combat_system(ecs_world_, spatial_index_, dt, &events_);
-        systems::projectile_collision_system(ecs_world_, spatial_index_, dt, &events_);
-        kills_.clear();
-        systems::death_system(ecs_world_, &events_, &kills_);
-        systems::bounty_system(ecs_world_, *game_data_, rng_, kills_, &events_);  // last-hit gold
-        systems::experience_system(ecs_world_, *game_data_, kills_, &events_);    // shared XP, level-ups
-
-        ++ticks_simulated_;
-    }
+    void tick(core::SimTick current_tick, const std::vector<Command>& commands);
 
     [[nodiscard]] core::ecs::World& world() noexcept { return ecs_world_; }
     [[nodiscard]] const core::ecs::World& world() const noexcept { return ecs_world_; }
@@ -175,6 +181,9 @@ public:
     [[nodiscard]] const core::Rng& rng() const noexcept { return rng_; }
     [[nodiscard]] std::uint64_t ticks_simulated() const noexcept { return ticks_simulated_; }
     [[nodiscard]] const SpatialIndex& spatial_index() const noexcept { return spatial_index_; }
+    // Fog of war: what every team sees, as of the end of the last tick (or the last load_world). Inactive without a
+    // nav map or with VisionRules::enabled false (vision.hpp).
+    [[nodiscard]] const Vision& vision() const noexcept { return vision_; }
 
     // --- Presentation events (see thalassa/sim/events.hpp) -----------------
     // Off by default. A presentation host enables collection and drains it
@@ -193,6 +202,11 @@ public:
     // load-path-only operation.
     void set_ticks_simulated(std::uint64_t ticks) noexcept { ticks_simulated_ = ticks; }
     void rebuild_spatial_index() { spatial_index_.rebuild(ecs_world_); }
+    // Recomputes vision from the current state (end of tick() and load_world(); tests that edit components by hand
+    // may call it too).
+    void refresh_vision() {
+        vision_.rebuild(ecs_world_, *game_data_, nav_map_.get(), ticks_simulated_, tick_duration_seconds_);
+    }
 
     // Fixed per-tick simulated time. Must match whatever FixedTimestep the
     // caller (HeadlessApp) is driven by — see set_tick_duration_seconds().
@@ -202,17 +216,42 @@ public:
     [[nodiscard]] core::Scalar tick_duration_seconds() const noexcept { return tick_duration_seconds_; }
 
 private:
+    void request_route(const Command& command) {
+        // Move orders, and orders that start with a walk (the applier left them a Destination): item orders, harvest
+        // and build orders.
+        switch (command.type) {
+            case Command::Type::MoveTo:
+            case Command::Type::DropItem:
+            case Command::Type::GiveItem:
+            case Command::Type::PickUpItem:
+            case Command::Type::Harvest:
+            case Command::Type::Build:
+                route_requests_.push_back(command.entity);
+                break;
+            default:
+                break;
+        }
+    }
+
     core::ecs::World ecs_world_;
     std::shared_ptr<const nav::NavMap> nav_map_;
     std::unique_ptr<nav::PathPlanner> planner_;
     core::Rng rng_;
     SpatialIndex spatial_index_;
+    Vision vision_;  // derived (see vision()), rebuilt at the end of every tick
     EventBuffer events_;
     std::vector<Kill> kills_;
+    std::vector<std::int32_t> fallen_ancients_;  // scratch: teams whose ancient fell this tick (not state)
+    std::vector<systems::AttackStart> attack_starts_;  // scratch: attacks combat_system started this tick (not state)
     PlacementRules placement_rules_{};
     std::shared_ptr<const GameData> game_data_ = GameData::builtin();
     std::uint64_t ticks_simulated_ = 0;
     core::Scalar tick_duration_seconds_ = 1.0 / 60.0;
+    // MoveTo orders waiting for step 2a of the next tick (submit() between ticks, then the tick's own commands and the
+    // economy phase's walks: lane waves, units leaving production).
+    // Empty at every tick boundary unless submit() was called since; not state, not serialized: snapshots are taken
+    // at tick boundaries before anything is submitted (as the server and replays do).
+    std::vector<core::ecs::Entity> route_requests_;
 };
 
 }  // namespace thalassa::sim

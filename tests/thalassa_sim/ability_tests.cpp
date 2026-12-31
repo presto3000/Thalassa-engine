@@ -135,6 +135,7 @@ TEST_CASE("abilities: a point spell hits every enemy in the radius and slows the
 TEST_CASE("abilities: an untargeted buff reaches allies around the caster", "[ability]") {
     Arena a;
     const Entity footman = a.spawn(sim::kUnitFootman, at(0, 0), 0);
+    a.world.world().get<comp::Abilities>(footman).id[0] = sim::kAbilityWarCry;  // an instant area buff for allies
     const Entity buddy = a.spawn(sim::kUnitScout, at(4, 0), 0);
     const Entity foe = a.spawn(sim::kUnitScout, at(3, 0), 1);
     REQUIRE(sim::cast_ability(a.world.world(), *a.world.game_data(), 1.0 / 60, nullptr, footman, 0, Entity{}, {}) ==
@@ -243,6 +244,16 @@ TEST_CASE("learning: hero level gates (basics 1/3/5/7, ultimate 6/12/18) and max
     CHECK(sim::learn_ability(w, data, nullptr, hero, 9) == sim::LearnResult::BadSlot);
     CHECK(w.get<comp::Experience>(hero).skill_points == 20 - 5);
     CHECK(sim::learn_ability(w, data, nullptr, Entity{}, 0) == sim::LearnResult::NoHero);
+
+    // The same gates as data (tooltips show them): basics 1 / 3 / 5 / 7, the ultimate 6 / 12 / 18.
+    const sim::AbilityDef* basic = data.ability(sim::kAbilityFireBolt);
+    const sim::AbilityDef* ultimate = data.ability(sim::kAbilityMeteor);
+    REQUIRE(basic != nullptr);
+    REQUIRE(ultimate != nullptr);
+    CHECK(sim::required_hero_level(*basic, 1) == 1);
+    CHECK(sim::required_hero_level(*basic, 4) == 7);
+    CHECK(sim::required_hero_level(*ultimate, 1) == 6);
+    CHECK(sim::required_hero_level(*ultimate, 3) == 18);
 }
 
 TEST_CASE("learning: a higher level hits harder, costs more mana and recharges faster", "[ability][learn]") {

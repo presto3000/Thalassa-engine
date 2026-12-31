@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -283,6 +285,67 @@ TEST_CASE("nav map: size classes, hash and serialization", "[nav][map]") {
     CHECK(NavMap::deserialize(bad) == nullptr);
 }
 
+TEST_CASE("nav map: terrain levels are part of the map, its hash and its bytes", "[nav][high_ground]") {
+    NavGrid g(1.0, 0.0, 0.0, 6, 4);
+    std::vector<std::uint8_t> levels(g.cell_count(), 0);
+    levels[g.index_of(Cell{4, 2})] = 2;
+    levels[g.index_of(Cell{5, 3})] = 1;
+    const auto flat = NavMap::create(g, {0.3});
+    const auto high = NavMap::create(g, {0.3}, levels);
+
+    CHECK_FALSE(flat->has_levels());
+    CHECK(high->has_levels());
+    CHECK(high->level(Cell{4, 2}) == 2);
+    CHECK(high->level(Cell{0, 0}) == 0);
+    CHECK(high->level(Cell{9, 9}) == 0);  // outside the grid
+    CHECK(high->level_at(Vec3{4.5, 2.9, 7.0}) == 2);
+    CHECK(high->level_at(Vec3{-1.0, 2.5, 0.0}) == 0);
+    CHECK(flat->level_at(Vec3{4.5, 2.5, 0.0}) == 0);
+    // Levels do not change routing.
+    CHECK(high->grid(1) == flat->grid(1));
+
+    // All-zero levels are flat, and a flat map hashes as before terrain levels existed.
+    CHECK_FALSE(NavMap::create(g, {0.3}, std::vector<std::uint8_t>(g.cell_count(), 0))->has_levels());
+    CHECK(NavMap::create(g, {0.3}, std::vector<std::uint8_t>(g.cell_count(), 0))->hash() == flat->hash());
+    CHECK(high->hash() != flat->hash());
+    levels[g.index_of(Cell{5, 3})] = 3;
+    CHECK(NavMap::create(g, {0.3}, levels)->hash() != high->hash());
+
+    for (const auto& map : {flat, high}) {
+        const auto bytes = map->serialize();
+        const auto back = NavMap::deserialize(bytes);
+        REQUIRE(back != nullptr);
+        CHECK(back->hash() == map->hash());
+        CHECK(back->has_levels() == map->has_levels());
+        CHECK(back->level(Cell{4, 2}) == map->level(Cell{4, 2}));
+        for (std::size_t n = 0; n < bytes.size(); n += 5) {
+            CHECK(NavMap::deserialize(std::span<const std::byte>(bytes.data(), n)) == nullptr);  // truncations
+        }
+    }
+
+    // A level count that is neither 0 nor the cell count is refused. Layout: magic, version, extra class count,
+    // the radii, then the u64 level count.
+    auto bytes = high->serialize();
+    const std::size_t count_at = 12 + sizeof(double);
+    std::uint64_t count = 0;
+    std::memcpy(&count, bytes.data() + count_at, 8);
+    REQUIRE(count == g.cell_count());
+    bytes.erase(bytes.begin() + static_cast<std::ptrdiff_t>(count_at + 8));  // drop one level byte
+    count -= 1;
+    std::memcpy(bytes.data() + count_at, &count, 8);
+    CHECK(NavMap::deserialize(bytes) == nullptr);
+
+    // Format 1 (before terrain levels: no level count) still loads, as a flat map with the same hash.
+    auto v1 = flat->serialize();
+    const std::uint32_t version1 = 1;
+    std::memcpy(v1.data() + 4, &version1, 4);
+    v1.erase(v1.begin() + static_cast<std::ptrdiff_t>(count_at), v1.begin() + static_cast<std::ptrdiff_t>(count_at + 8));
+    const auto old = NavMap::deserialize(v1);
+    REQUIRE(old != nullptr);
+    CHECK(old->hash() == flat->hash());
+    CHECK_FALSE(old->has_levels());
+}
+
 TEST_CASE("replay file: unit type and radius survive recording, saving and playback", "[nav][replay]") {
     sim::ReplayRecorder rec(9, kDt, 30);
     Command spawn = Command::spawn_unit(at(1.0, 1.0), core::PlayerId{1}, 0, 50.0, 5.0, 3.0, 1.0).with_radius(0.75);
@@ -341,6 +404,69 @@ TEST_CASE("replay: the nav map is embedded in the recording and playback walks t
     CHECK(player.final_checksum_matches());
 }
 
+TEST_CASE("nav movement: a MoveTo submitted between ticks is routed exactly like one passed to the tick", "[nav][move][submit]") {
+    // Engine integrations (the Unreal local match) apply commands between ticks with SimWorld::submit. The order
+    // must still be routed around the wall, and the world must stay bit-identical to one fed the same commands
+    // through tick(): that is what its replay does.
+    Scene submitted(walled_grid());
+    Scene ticked(walled_grid());
+    const Entity a = submitted.spawn(at(5.5, 5.5));
+    const Entity b = ticked.spawn(at(5.5, 5.5));
+    REQUIRE(a == b);
+
+    (void)submitted.world.submit(Command::move_to(a, at(35.5, 5.5), 6.0));
+    CHECK_FALSE(submitted.world.world().has<Path>(a));  // routed by the next tick, not at submit time
+    submitted.tick();
+    ticked.tick({Command::move_to(b, at(35.5, 5.5), 6.0)});
+    REQUIRE(submitted.world.world().has<Path>(a));
+    CHECK(checksum(submitted.world) == checksum(ticked.world));
+
+    int ticks = 0;
+    while (submitted.walking(a) && ticks < 3000) {
+        submitted.tick();
+        ticked.tick();
+        ++ticks;
+        CHECK(submitted.base_free_at(submitted.pos(a)));  // never inside the wall
+    }
+    CHECK(submitted.pos(a) == at(35.5, 5.5));
+    CHECK(checksum(submitted.world) == checksum(ticked.world));
+}
+
+TEST_CASE("nav movement: two orders submitted in one tick are routed in order, the last one wins", "[nav][move][submit]") {
+    Scene s(walled_grid());
+    const Entity u = s.spawn(at(5.5, 5.5));
+    (void)s.world.submit(Command::move_to(u, at(35.5, 5.5), 6.0));
+    (void)s.world.submit(Command::move_to(u, at(5.5, 35.5), 6.0));
+    s.tick();
+    REQUIRE(s.world.world().has<Path>(u));
+    const Path& path = s.world.world().get<Path>(u);
+    CHECK(path.points[path.count - 1] == at(5.5, 35.5));
+}
+
+TEST_CASE("replay: a match driven by submit() on a nav map replays identically", "[nav][replay][submit]") {
+    // Before SimWorld::submit, ReplayRecorder::submit applied a MoveTo without routing it (the unit walked through
+    // the wall live) while playback routed it inside the tick: the replay desynced.
+    const auto map = NavMap::create(walled_grid(), {0.4});
+    sim::ReplayRecorder rec(5, kDt, 30);
+    rec.set_nav_map(map);
+    const Entity unit = rec.submit(Command::spawn_unit(at(10.0, 10.0), core::PlayerId{1}, 0, 100.0, 0.0, 0.0, 1.0)).front();
+    (void)rec.submit(Command::move_to(unit, at(30.0, 10.0), 6.0));
+    double highest_y = 0.0;
+    for (int i = 0; i < 60 * 12; ++i) {
+        rec.step();
+        highest_y = std::max(highest_y, rec.sim().world().get<Position>(unit).value.y);
+    }
+    CHECK(highest_y > 29.0);  // live, it went around the wall
+    CHECK(rec.sim().world().get<Position>(unit).value.x == 30.0);
+
+    const sim::ReplayRecording recording = rec.finish();
+    sim::ReplayPlayer player(recording);
+    while (player.step_tick()) {
+    }
+    CHECK_FALSE(player.desynced());
+    CHECK(player.final_checksum_matches());
+}
+
 TEST_CASE("replay without a nav map stays map-less, and a corrupt map flag is rejected", "[nav][replay]") {
     sim::ReplayRecorder rec(3, kDt, 30);
     for (int i = 0; i < 5; ++i) rec.step();
@@ -356,7 +482,9 @@ TEST_CASE("replay without a nav map stays map-less, and a corrupt map flag is re
 
     std::vector<std::byte> bytes = w.bytes();
     constexpr std::size_t kHasMapOffset = 44;  // magic, version, seed, dt, ticks, checksum, interval
-    bytes[kHasMapOffset] = std::byte{5};
+    REQUIRE(bytes.size() > kHasMapOffset);
+    // Guarded local pointer: GCC 15 release fires -Wnull-dereference on bytes[i] (see CLAUDE.md).
+    if (std::byte* data = bytes.data(); data != nullptr) data[kHasMapOffset] = std::byte{5};
     core::serialization::ByteReader bad(bytes);
     sim::ReplayRecording rejected;
     CHECK_FALSE(rejected.deserialize(bad));

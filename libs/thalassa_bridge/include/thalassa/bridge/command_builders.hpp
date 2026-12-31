@@ -53,10 +53,12 @@ namespace thalassa::bridge {
                     : base.as_ranged(windup_seconds, unreal_units_to_meters(unreal_projectile_speed));
 }
 
+// A move order (walks past enemies); attack_move: fights enemies in range on the way.
 [[nodiscard]] inline sim::Command build_move_command(PackedEntityHandle entity, UnrealVector unreal_destination,
-                                                       double unreal_speed) {
-    return sim::Command::move_to(unpack_entity(entity), to_thalassa(unreal_destination),
-                                  unreal_units_to_meters(unreal_speed));
+                                                       double unreal_speed, bool attack_move = false) {
+    const sim::Command move = sim::Command::move_to(unpack_entity(entity), to_thalassa(unreal_destination),
+                                                    unreal_units_to_meters(unreal_speed));
+    return attack_move ? sim::Command::attack_move_to(move.entity, move.position, move.speed) : move;
 }
 
 // "Attack that unit": `unreal_speed` is the pursuit speed in Unreal units (cm) per second.

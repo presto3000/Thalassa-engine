@@ -12,6 +12,7 @@
 #include "thalassa/sim/replay.hpp"
 #include "thalassa/sim/replay_recording.hpp"
 #include "thalassa/sim/sim_world.hpp"
+#include "thalassa/sim/systems/crowd.hpp"
 
 using namespace thalassa;
 using core::SimTick;
@@ -93,6 +94,21 @@ TEST_CASE("crowd: a moving unit yields more than an idle one", "[crowd]") {
     const double mover_moved = std::abs(s.pos(mover).x - mover_before);
     CHECK(mover_moved > 2.0 * idle_moved);
     CHECK(idle_moved > 0.0);
+}
+
+TEST_CASE("crowd: a unit in the middle of an attack holds its ground", "[crowd][attack]") {
+    Scene s;
+    const Entity attacker = s.spawn(at(10.0, 10.0));
+    const Entity mover = s.spawn(at(10.5, 10.0));
+    s.tick({Command::move_to(mover, at(10.5, 30.0), 0.001)});
+    // Mid-swing (the state combat_system sets; a windup and a backswing hold the same way): one crowd step.
+    s.world.world().emplace<sim::components::AttackState>(
+        attacker, sim::components::AttackState{Entity{}, sim::components::AttackState::kBackswing, 0, 100.0});
+    const Vec3 attacker_before = s.pos(attacker);
+    const double mover_before = s.pos(mover).x;
+    sim::systems::crowd_system(s.world.world(), s.world.spatial_index(), s.world.nav_world(), 1.0 / 60.0);
+    CHECK(s.pos(attacker) == attacker_before);       // never shoved
+    CHECK(s.pos(mover).x > mover_before);            // the other unit makes all the room
 }
 
 TEST_CASE("crowd: units without a Radius ignore each other (legacy behaviour)", "[crowd]") {

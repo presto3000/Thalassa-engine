@@ -6,6 +6,7 @@
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/replay.hpp"
+#include "thalassa/sim/snapshot_components.hpp"
 
 using thalassa::core::PlayerId;
 using thalassa::core::ecs::Entity;
@@ -171,4 +172,30 @@ TEST_CASE("Applying an empty delta (no changes) leaves the world unchanged", "[s
     thalassa::net::apply_delta(baseline, reader);
 
     REQUIRE(baseline.world().alive_count() == current.world().alive_count());
+}
+
+TEST_CASE("A delta carries every snapshot component, not only the Milestone 3 ones", "[snapshot_delta]") {
+    SimWorld baseline(1);
+    SimWorld current(1);
+    const Entity unit = current.world().create_entity();
+    current.world().emplace<Position>(unit, Position{{2.0, 3.0, 0.0}});
+    thalassa::sim::components::Wallet wallet;
+    wallet.player = 4;
+    wallet.gold = 321;
+    current.world().emplace<thalassa::sim::components::Wallet>(unit, wallet);
+    current.world().emplace<thalassa::sim::components::Experience>(unit,
+                                                                  thalassa::sim::components::Experience{230, 3, 2, 0});
+
+    ByteWriter writer;
+    thalassa::net::save_delta(baseline, current, PlayerId{}, thalassa::net::relevance::always_relevant, writer);
+    ByteReader reader(writer.bytes());
+    thalassa::net::apply_delta(baseline, reader);
+
+    REQUIRE(reader.remaining() == 0);
+    thalassa::sim::SnapshotComponents::for_each([&](auto tag) {
+        using T = typename decltype(tag)::type;
+        REQUIRE(baseline.world().component_count<T>() == current.world().component_count<T>());
+    });
+    REQUIRE(baseline.world().get<thalassa::sim::components::Wallet>(unit).gold == 321);
+    REQUIRE(baseline.world().get<thalassa::sim::components::Experience>(unit).level == 3);
 }

@@ -27,8 +27,9 @@
 // that changed (position/size) are removed and re-added. revision() increments on every sync
 // that changed anything, so callers can cache what they draw or repair.
 //
-// Cost: one pass over the Obstacle pool per sync (a few thousand trees is fine); the work per
-// added/removed obstacle is its footprint cells x classes.
+// Cost: one pass over the Obstacle pool per sync without allocating when nothing changed (the common case; a Dota
+// map has a few thousand trees); a change rebuilds the ordered diff once. The work per added/removed obstacle is its
+// footprint cells x classes.
 
 namespace thalassa::sim::nav {
 
@@ -69,6 +70,7 @@ private:
                a.half_y == b.half_y && a.shape == b.shape;
     }
     void stamp(const Registered& o, bool add);
+    [[nodiscard]] bool unchanged(const core::ecs::World& world) const;  // the world's obstacles == registered_
 
     std::shared_ptr<const NavMap> map_;
     std::vector<NavGrid> working_;                    // one per class

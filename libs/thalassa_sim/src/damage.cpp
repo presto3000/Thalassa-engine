@@ -1,5 +1,7 @@
 #include "thalassa/sim/damage.hpp"
 
+#include "thalassa/sim/buildings.hpp"
+#include "thalassa/sim/cheats.hpp"
 #include "thalassa/sim/stats.hpp"
 
 namespace thalassa::sim {
@@ -11,6 +13,18 @@ using core::ecs::World;
 
 namespace {
 constexpr Scalar kArmorFactor = 0.06;
+
+// Damage ends the target's modifiers that break on it (Dota's regeneration rune); creep hits do not. They expire at the
+// next modifier_system: nothing is destroyed under a caller's iteration.
+void break_modifiers(World& world, const DamageInstance& damage) {
+    if (world.is_alive(damage.source) && world.has<components::UnitInfo>(damage.source)) {
+        const auto kind = static_cast<components::UnitKind>(world.get<components::UnitInfo>(damage.source).kind);
+        if (kind == components::UnitKind::LaneCreep || kind == components::UnitKind::NeutralCreep) return;
+    }
+    world.each<components::Modifier>([&](Entity, components::Modifier& m) {
+        if (m.target == damage.target && (m.flags & components::Modifier::kBreaksOnDamage) != 0) m.ticks_left = 1;
+    });
+}
 }
 
 DamageInstance make_damage(const World& world, Entity source, Entity target, Scalar amount, DamageType type) {
@@ -45,10 +59,13 @@ Scalar apply_damage(World& world, const DamageInstance& damage) {
     if (!world.is_alive(damage.target) || !world.has<components::Health>(damage.target)) return 0.0;
     components::Health& health = world.get<components::Health>(damage.target);
     if (health.current <= 0.0) return 0.0;
+    if ((cheat_flags(world, damage.target) & components::kCheatGodMode) != 0) return 0.0;  // god mode
+    if (is_invulnerable(world, damage.target)) return 0.0;  // a protected building (buildings.hpp)
 
     Scalar dealt = damage.amount * damage_multiplier(world, damage.target, damage.type);
     if (dealt < 0.0) dealt = 0.0;  // damage never heals (healing is its own mechanic)
     health.current -= dealt;
+    if (dealt > 0.0) break_modifiers(world, damage);
 
     components::LastAttacker record;
     record.attacker = damage.source;

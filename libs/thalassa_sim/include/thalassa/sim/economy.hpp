@@ -15,7 +15,8 @@
 //     player's first hero spawns.
 //   - Passive income: income_gold every income_interval (1 gold / 0.67 s = 90 GPM) for every wallet.
 //   - Bounty: when a unit made from a UnitDef dies to an ENEMY last hit, the killer's player gets a random whole
-//     number in [bounty_min, bounty_max] and each player on the killer's team gets team_bounty. A deny pays nothing.
+//     number in [bounty_min, bounty_max] and each player on the killer's team gets team_bounty (buildings, the
+//     courier). A deny pays nothing. A courier kill counts as no last hit.
 //     The random roll uses the match Rng in kill order, so it is deterministic and replays exactly.
 //   - Nothing but a wallet owner can earn: kills by creeps / the environment pay no one.
 //   - Hero gold bounty = bounty_min..max + bounty_per_level x victim level (Dota: 125 + 8 x level).
@@ -24,6 +25,7 @@
 // XP) is split evenly (rounded down) among the living enemy heroes of the victim within xp_share_radius of the
 // death, plus the killing hero (credited by the last hit, wherever it stands). A denied lane creep gives half,
 // a denied hero nothing. If nobody qualifies the XP is lost. Levels come from the cumulative EconomyRules::level_xp.
+// A neutral creep (components::kNeutralTeam) is everybody's enemy: the heroes of every team near it share its XP.
 namespace thalassa::sim {
 
 // The wallet entity of `player` (invalid if none).

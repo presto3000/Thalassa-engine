@@ -68,6 +68,7 @@ void bounty_system(World& world, const GameData& data, core::Rng& rng, const std
     for (const Kill& k : kills) {
         // Scoreboard counters first: they do not depend on there being a bounty.
         const bool hero_victim = k.victim_kind == static_cast<std::uint32_t>(components::UnitKind::Hero);
+        const bool courier_victim = k.victim_kind == static_cast<std::uint32_t>(components::UnitKind::Courier);
         if (hero_victim && k.victim_player.is_valid()) {
             const Entity vw = find_wallet(world, k.victim_player);
             if (vw.is_valid()) ++world.get<components::Wallet>(vw).deaths;
@@ -78,7 +79,7 @@ void bounty_system(World& world, const GameData& data, core::Rng& rng, const std
                 components::Wallet& w = world.get<components::Wallet>(kw);
                 if (k.denied) ++w.denies;
                 else if (hero_victim) ++w.hero_kills;
-                else ++w.last_hits;
+                else if (!courier_victim) ++w.last_hits;  // a courier kill is no last hit (Dota)
             }
         }
         if (k.denied || k.victim_def == 0 || k.killer_team < 0 || k.killer_team == k.victim_team) continue;
@@ -97,7 +98,7 @@ void bounty_system(World& world, const GameData& data, core::Rng& rng, const std
                                       static_cast<core::Scalar>(k.killer_player.value())});
             }
         }
-        // Team share (buildings): every wallet on the killer's team, in entity order.
+        // Team share (buildings, couriers): every wallet on the killer's team, in entity order.
         if (def->team_bounty > 0) {
             std::vector<std::uint32_t> players;
             world.each<components::Wallet>([&](Entity, const components::Wallet& w) {
@@ -118,7 +119,8 @@ void bounty_system(World& world, const GameData& data, core::Rng& rng, const std
 void experience_system(World& world, const GameData& data, const std::vector<Kill>& kills, EventBuffer* events) {
     const EconomyRules& rules = data.economy();
     for (const Kill& k : kills) {
-        if (k.victim_def == 0 || k.victim_team < 0) continue;
+        // A neutral victim (kNeutralTeam) is no hero's ally: every hero in range qualifies below.
+        if (k.victim_def == 0) continue;
         const UnitDef* def = data.unit(k.victim_def);
         if (def == nullptr) continue;
         const bool hero_victim = k.victim_kind == static_cast<std::uint32_t>(components::UnitKind::Hero);

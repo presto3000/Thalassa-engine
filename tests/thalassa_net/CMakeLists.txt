@@ -4,6 +4,8 @@ add_executable(thalassa_net_tests
     loopback_transport_tests.cpp
     reliable_channel_tests.cpp
     protocol_tests.cpp
+    session_protocol_tests.cpp
+    desync_detection_tests.cpp
 )
 
 if(NOT WIN32)

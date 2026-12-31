@@ -166,10 +166,10 @@ TEST_CASE("A full fight replayed from a recorded CommandLog reproduces identical
     REQUIRE(spawned.size() == 30);
 
     for (std::size_t i = 0; i < 15; ++i) {
-        log.add(30, Command::move_to(spawned[i], {static_cast<double>(i) * 2.0, 30.0, 0.0}, 8.0));
+        log.add(30, Command::attack_move_to(spawned[i], {static_cast<double>(i) * 2.0, 30.0, 0.0}, 8.0));
     }
     for (std::size_t i = 15; i < 30; ++i) {
-        log.add(30, Command::move_to(spawned[i], {static_cast<double>(i - 15) * 2.0, 0.0, 0.0}, 8.0));
+        log.add(30, Command::attack_move_to(spawned[i], {static_cast<double>(i - 15) * 2.0, 0.0, 0.0}, 8.0));
     }
 
     const std::uint64_t checksum_a = run_from_log(kSeed, log, kTotalTicks);
@@ -190,10 +190,10 @@ TEST_CASE("A replayed fight actually produces combat outcomes (not just a trivia
     const std::vector<Entity> spawned = apply_commands(id_discovery_world.world(), spawn_commands);
 
     for (std::size_t i = 0; i < 15; ++i) {
-        log.add(30, Command::move_to(spawned[i], {static_cast<double>(i) * 2.0, 30.0, 0.0}, 8.0));
+        log.add(30, Command::attack_move_to(spawned[i], {static_cast<double>(i) * 2.0, 30.0, 0.0}, 8.0));
     }
     for (std::size_t i = 15; i < 30; ++i) {
-        log.add(30, Command::move_to(spawned[i], {static_cast<double>(i - 15) * 2.0, 0.0, 0.0}, 8.0));
+        log.add(30, Command::attack_move_to(spawned[i], {static_cast<double>(i - 15) * 2.0, 0.0, 0.0}, 8.0));
     }
 
     SimWorld world(kSeed);

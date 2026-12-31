@@ -145,6 +145,32 @@ TEST_CASE("replay: speed scales ticks per real second; pause and frame-step work
     REQUIRE(p.advance(5.0) == 0);
 }
 
+TEST_CASE("replay: tick_fraction is the part of the next tick real time already covers", "[replay_recording]") {
+    const ReplayRecording r = record_fight();
+    ReplayPlayer p(r);
+    REQUIRE(p.tick_fraction() == 0.0);
+
+    const double tick = r.tick_duration_seconds;
+    REQUIRE(p.advance(tick * 2.25) == 2);
+    REQUIRE(p.tick_fraction() > 0.2499);
+    REQUIRE(p.tick_fraction() < 0.2501);
+    REQUIRE(p.advance(tick * 0.5) == 0);  // a frame shorter than a tick: no tick, the fraction grows
+    REQUIRE(p.tick_fraction() > 0.7499);
+    REQUIRE(p.tick_fraction() < 0.7501);
+
+    p.pause();  // paused: the fraction is kept
+    REQUIRE(p.advance(1.0) == 0);
+    REQUIRE(p.tick_fraction() > 0.7499);
+    REQUIRE(p.tick_fraction() < 0.7501);
+
+    p.restart();
+    REQUIRE(p.tick_fraction() == 0.0);
+    p.resume();
+    p.seek(r.total_ticks);
+    REQUIRE(p.advance(tick * 0.5) == 0);  // finished: nothing runs, nothing accumulates
+    REQUIRE(p.tick_fraction() == 0.0);
+}
+
 TEST_CASE("replay: seek forwards and backwards lands on the same states", "[replay_recording]") {
     const ReplayRecording r = record_fight();
 

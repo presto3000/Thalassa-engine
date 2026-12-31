@@ -1,9 +1,11 @@
 #include "thalassa/sim/game_data.hpp"
 
+#include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <iterator>
 
 #include "thalassa/core/serialization/byte_stream.hpp"
+#include "thalassa/sim/footprint.hpp"
 
 namespace thalassa::sim {
 
@@ -11,23 +13,23 @@ using core::Scalar;
 
 namespace {
 
-constexpr std::uint32_t kDataMagic = 0x44474854u;  // "THGD"
-constexpr std::uint32_t kDataFormat = 5;
-constexpr std::size_t kMaxNameBytes = 256;
-constexpr std::uint64_t kMaxEntries = 100000;
+constexpr Scalar kMaxVisionRange = 1000.0;  // meters; keeps vision discs (vision.cpp) bounded
 
 bool ok(Scalar v) { return std::isfinite(v); }
+bool in_range(Scalar v, Scalar low, Scalar high) { return ok(v) && v >= low && v <= high; }
 
 bool valid(const UnitDef& u) {
     if (u.id == 0 || u.name.size() > kMaxNameBytes) return false;
-    if (u.kind > static_cast<std::uint32_t>(components::UnitKind::Summon)) return false;
+    if (u.kind > static_cast<std::uint32_t>(components::UnitKind::RtsUnit)) return false;
     if (!ok(u.max_health) || !ok(u.attack_damage) || !ok(u.attack_range) || !ok(u.attack_cooldown_seconds) ||
         !ok(u.armor) || !ok(u.magic_resist) || !ok(u.radius) || !ok(u.move_speed) || !ok(u.attack_windup_seconds) ||
+        !ok(u.attack_backswing_seconds) ||
         !ok(u.projectile_speed)) {
         return false;
     }
     if (!(u.max_health > 0.0) || u.attack_damage < 0.0 || u.attack_range < 0.0 || u.attack_cooldown_seconds < 0.0 ||
-        u.radius < 0.0 || u.move_speed < 0.0 || u.attack_windup_seconds < 0.0 || u.projectile_speed < 0.0) {
+        u.radius < 0.0 || u.move_speed < 0.0 || u.attack_windup_seconds < 0.0 || u.attack_backswing_seconds < 0.0 ||
+        u.projectile_speed < 0.0) {
         return false;
     }
     if (u.attack_kind < kNoAttackProfile || u.attack_kind > components::AttackProfile::kRanged) return false;
@@ -38,16 +40,90 @@ bool valid(const UnitDef& u) {
     }
     if (u.bounty_min < 0 || u.bounty_max < u.bounty_min || u.team_bounty < 0) return false;
     if (!ok(u.max_mana) || !ok(u.mana_regen_per_second) || u.max_mana < 0.0) return false;
+    if (!ok(u.vision_day) || !ok(u.vision_night) || u.vision_day < 0.0 || u.vision_night < 0.0 ||
+        u.vision_day > kMaxVisionRange || u.vision_night > kMaxVisionRange) {
+        return false;
+    }
+    if (!ok(u.acquisition_range) || u.acquisition_range < 0.0 || u.acquisition_range > kMaxVisionRange) return false;
+    if ((u.flags & ~kUnitFlagsAll) != 0) return false;
+    if (!ok(u.footprint_half_x) || !ok(u.footprint_half_y) || u.footprint_half_x < 0.0 || u.footprint_half_y < 0.0 ||
+        u.footprint_half_x > kMaxFootprintHalf || u.footprint_half_y > kMaxFootprintHalf) {
+        return false;
+    }
+    // A footprint makes a building: it never moves, has no ground radius, and only a building can be an ancient.
+    const bool building = u.footprint_half_x > 0.0;
+    if (u.footprint_half_y > 0.0 && !building) return false;
+    if (building && (u.kind != static_cast<std::uint32_t>(components::UnitKind::Building) || u.move_speed != 0.0 ||
+                     u.radius != 0.0 || u.abilities[0] != 0 || u.abilities[1] != 0 || u.abilities[2] != 0 ||
+                     u.abilities[3] != 0)) {
+        return false;
+    }
+    if ((u.flags & kUnitFlagAncient) != 0 && !building) return false;
+    if ((u.flags & kUnitFlagFountain) != 0 && (!building || (u.flags & kUnitFlagAncient) != 0)) return false;
+    if ((u.flags & kUnitFlagHeroPool) != 0 && u.kind != static_cast<std::uint32_t>(components::UnitKind::Hero)) return false;
+    // A flyer has no ground radius (it never collides or is routed) and is not a building.
+    if ((u.flags & kUnitFlagFlying) != 0 && (building || u.radius != 0.0)) return false;
+    // Rts fields: costs and times within a match's reach; a worker is a unit that walks, a drop-off a building.
+    for (const std::int32_t cost : u.cost) {
+        if (cost < 0 || cost > 1000000) return false;
+    }
+    if (!ok(u.build_seconds) || u.build_seconds < 0.0 || u.build_seconds > 3600.0) return false;
+    if (u.supply_cost > 1000 || u.supply_provided > 10000) return false;
+    if ((u.flags & kUnitFlagWorker) != 0 && (building || !(u.move_speed > 0.0))) return false;
+    if ((u.flags & kUnitFlagDropOff) != 0 && !building) return false;
+    // A spellbook belongs to a hero (its loadout is chosen with skill-levelled slots; spellbook.hpp).
+    for (const std::uint32_t spell : u.spellbook) {
+        if (spell != 0 && u.kind != static_cast<std::uint32_t>(components::UnitKind::Hero)) return false;
+    }
     return true;
+}
+
+bool valid(const RtsRules& r) {
+    for (std::uint32_t kind = 0; kind < components::kResourceKinds; ++kind) {
+        if (r.start_resources[kind] < 0 || r.start_resources[kind] > 1000000) return false;
+        if (r.gather_amount[kind] < 1 || r.gather_amount[kind] > 1000) return false;
+    }
+    return r.start_workers <= 50 && r.max_supply >= 1 && r.max_supply <= 10000 && in_range(r.gather_seconds, 0.05, 60.0) &&
+           in_range(r.harvest_reach, 0.0, 50.0) && in_range(r.field_search_radius, 0.0, 1000.0) &&
+           in_range(r.build_reach, 0.0, 50.0) && in_range(r.build_wait_seconds, 0.0, 60.0) &&
+           in_range(r.construction_start_health, 0.01, 1.0) && r.cancel_refund_percent >= 0 &&
+           r.cancel_refund_percent <= 100;
+}
+
+bool valid(const VisionRules& v) {
+    if (!ok(v.cell_size) || !ok(v.day_seconds) || !ok(v.night_seconds) || !ok(v.default_day_range) ||
+        !ok(v.default_night_range)) {
+        return false;
+    }
+    // A cell of at least 5 cm keeps the grid of any nav map (4096 cells per side) within reason.
+    return v.cell_size >= 0.05 && v.day_seconds >= 0.0 && v.night_seconds >= 0.0 && v.default_day_range >= 0.0 &&
+           v.default_night_range >= 0.0 && v.default_day_range <= kMaxVisionRange &&
+           v.default_night_range <= kMaxVisionRange;
 }
 
 bool valid(const AbilityDef& a) {
     if (a.id == 0 || a.name.size() > kMaxNameBytes) return false;
-    if (a.target > static_cast<std::uint32_t>(AbilityTarget::Point)) return false;
+    if (a.target > static_cast<std::uint32_t>(AbilityTarget::Tree)) return false;
+    if ((a.flags & ~kAbilityFlagsAll) != 0) return false;
+    // A tree target only cuts the tree: no area, no leap (and it needs a reach).
+    if (a.target == static_cast<std::uint32_t>(AbilityTarget::Tree) && (a.radius > 0.0 || !(a.cast_range > 0.0))) {
+        return false;
+    }
+    // Clearing trees needs an area.
+    if ((a.flags & kAbilityDestroysTrees) != 0 && !(a.radius > 0.0)) return false;
     if (a.affects > static_cast<std::uint32_t>(AbilityAffects::Any)) return false;
     if (a.damage_type > static_cast<std::uint32_t>(components::DamageType::Pure)) return false;
     if (!ok(a.mana_cost) || !ok(a.cooldown_seconds) || !ok(a.cast_range) || !ok(a.radius) || !ok(a.damage) ||
         !ok(a.heal) || !ok(a.modifier_seconds)) {
+        return false;
+    }
+    if (!ok(a.cast_point_seconds) || a.cast_point_seconds < 0.0 || a.cast_point_seconds > 10.0 || !ok(a.leap_speed) ||
+        a.leap_speed < 0.0 || a.leap_speed > 1000.0) {
+        return false;
+    }
+    if (a.modifier_stacks < 1 || a.modifier_stacks > 100 || a.modifier_stacks_per_level > 100) return false;
+    // A leap needs a point to land on.
+    if (a.leap_speed > 0.0 && (a.target != static_cast<std::uint32_t>(AbilityTarget::Point) || !(a.cast_range > 0.0))) {
         return false;
     }
     if (a.max_level < 1 || a.max_level > 10 || a.unlock_level < 1 || a.level_step > 100 || a.unlock_level > 100) return false;
@@ -61,6 +137,58 @@ bool valid(const AbilityDef& a) {
            a.damage >= 0.0 && a.heal >= 0.0 && a.modifier_seconds >= 0.0;
 }
 
+bool valid(const ItemDef& i) {
+    if (i.id == 0 || i.name.size() > kMaxNameBytes) return false;
+    if (i.cost < 0 || i.cost > 1000000 || i.charges > 1000) return false;
+    if (i.shops == 0 || (i.shops & ~kShopAll) != 0) return false;
+    const Scalar values[] = {i.bonus_damage, i.bonus_armor, i.bonus_magic_resist, i.bonus_health, i.bonus_mana,
+                             i.health_regen, i.mana_regen,  i.move_speed_pct,     i.attack_speed_pct};
+    for (const Scalar v : values) {
+        if (!ok(v)) return false;
+    }
+    // Max health / mana and regeneration only grow: an item never takes a unit's last hit point away.
+    return i.bonus_health >= 0.0 && i.bonus_mana >= 0.0 && i.health_regen >= 0.0 && i.mana_regen >= 0.0;
+}
+
+bool valid(const CampDef& c) {
+    if (c.id == 0 || c.name.size() > kMaxNameBytes) return false;
+    for (const std::uint32_t unit : c.units) {
+        if (unit != 0) return true;
+    }
+    return false;  // an empty camp
+}
+
+bool valid(const WaveDef& w) {
+    if (w.id == 0 || w.name.size() > kMaxNameBytes) return false;
+    for (const std::uint32_t unit : w.units) {
+        if (unit != 0) return true;
+    }
+    return false;  // an empty wave
+}
+
+bool valid(const RuneDef& r) {
+    if (r.id == 0 || r.name.size() > kMaxNameBytes) return false;
+    if (!ok(r.modifier_seconds) || !ok(r.heal) || !ok(r.mana) || !ok(r.team_gold_per_minute)) return false;
+    if (r.modifier_seconds < 0.0 || r.heal < 0.0 || r.mana < 0.0 || r.team_gold < 0 || r.team_gold > 100000 ||
+        r.team_gold_per_minute < 0.0 || r.team_gold_per_minute > 1000.0) {
+        return false;
+    }
+    return r.modifier != 0 || r.heal > 0.0 || r.mana > 0.0 || r.team_gold > 0;  // it gives something
+}
+
+bool valid(const RuneSpawnDef& s) {
+    if (s.id == 0 || s.name.size() > kMaxNameBytes || s.spot_kind == 0 || s.spot_kind > kRuneSpotKinds) return false;
+    // Within a match's length, not more often than a second.
+    if (!in_range(s.first_seconds, 0.0, 1.0e6) || !in_range(s.interval_seconds, 1.0, 1.0e6) ||
+        !in_range(s.last_seconds, 0.0, 1.0e6) || (s.last_seconds > 0.0 && s.last_seconds < s.first_seconds)) {
+        return false;
+    }
+    for (const std::uint32_t rune : s.runes) {
+        if (rune != 0) return true;
+    }
+    return false;  // no runes
+}
+
 bool valid(const ModifierDef& d) {
     if (d.id == 0 || d.name.size() > kMaxNameBytes || d.max_stacks < 1 || d.max_stacks > 1000) return false;
     if (static_cast<std::uint8_t>(d.stacking) > static_cast<std::uint8_t>(Stacking::Independent)) return false;
@@ -72,393 +200,262 @@ bool valid(const ModifierDef& d) {
         return false;
     }
     if (d.duration_seconds < 0.0 || d.pulse_interval_seconds < 0.0 || d.pulse_damage < 0.0) return false;
+    if (!ok(d.attack_damage_pct) || !ok(d.mana_cost_pct) || !ok(d.cooldown_pct) || !ok(d.health_regen_pct) ||
+        !ok(d.mana_regen_pct) || d.health_regen_pct < 0.0 || d.mana_regen_pct < 0.0) {
+        return false;
+    }
     return true;
 }
 
-void write_string(core::serialization::ByteWriter& w, const std::string& s) {
-    w.write_u32(static_cast<std::uint32_t>(s.size()));
-    if (!s.empty()) w.write_bytes(s.data(), s.size());
+// A spellbook (UnitDef::spellbook, spellbook.hpp): known, distinct spells; the starting loadout is four different spells
+// of the book; every spell of the book fits at least one slot. No book: nothing to check.
+bool valid_spellbook(const UnitDef& u, const GameData& data) {
+    const auto* const book_end = std::end(u.spellbook);
+    bool any = false;
+    for (const auto* spell = std::begin(u.spellbook); spell != book_end; ++spell) {
+        if (*spell == 0) continue;
+        any = true;
+        if (data.ability(*spell) == nullptr || std::find(spell + 1, book_end, *spell) != book_end) return false;
+    }
+    if (!any) return true;
+    for (std::uint32_t slot = 0; slot < components::kMaxAbilitySlots; ++slot) {
+        const std::uint32_t start = u.abilities[slot];
+        if (start == 0 || std::find(std::begin(u.spellbook), book_end, start) == book_end) return false;
+        for (std::uint32_t other = slot + 1; other < components::kMaxAbilitySlots; ++other) {
+            if (u.abilities[other] == start) return false;
+        }
+    }
+    for (const std::uint32_t spell : u.spellbook) {
+        const AbilityDef* def = spell != 0 ? data.ability(spell) : nullptr;  // known: checked above
+        if (def == nullptr) continue;
+        const bool fits = std::any_of(std::begin(u.abilities), std::end(u.abilities), [&](std::uint32_t start) {
+            const AbilityDef* slot_start = data.ability(start);
+            return slot_start != nullptr && same_level_rules(*def, *slot_start);
+        });
+        if (!fits) return false;
+    }
+    return true;
 }
 
-// Bounds-checked reader over untrusted bytes: any short read flips `good` and returns zeros.
-struct SafeReader {
-    explicit SafeReader(std::span<const std::byte> b) : bytes(b) {}
-    bool take(void* out, std::size_t n) {
-        if (!good || n > bytes.size() - offset) {
-            good = false;
+bool valid(const EconomyRules& economy) {
+    if (economy.start_gold < 0 || economy.income_gold < 0 || !std::isfinite(economy.income_interval_seconds) ||
+        !(economy.income_interval_seconds > 0.0)) {
+        return false;
+    }
+    if (!std::isfinite(economy.backpack_swap_seconds) || economy.backpack_swap_seconds < 0.0 ||
+        !std::isfinite(economy.full_refund_seconds) || economy.full_refund_seconds < 0.0 || economy.sell_percent < 0 ||
+        economy.sell_percent > 100) {
+        return false;
+    }
+    if (!std::isfinite(economy.tree_regrow_seconds) || economy.tree_regrow_seconds < 0.0 ||
+        economy.tree_regrow_seconds > 1.0e6) {
+        return false;
+    }
+    // Neutral rules: radii within a map's size, times within a match's length; respawns not more often than a second.
+    if (!in_range(economy.neutral_leash_radius, 0.0, 1.0e4) || !in_range(economy.neutral_camp_radius, 0.0, 1.0e4) ||
+        !in_range(economy.neutral_first_spawn_seconds, 0.0, 1.0e6) ||
+        !in_range(economy.neutral_respawn_seconds, 1.0, 1.0e6)) {
+        return false;
+    }
+    // Lane creep rules: radii within a map's size, times up to a minute (the give-up time at least a tick's worth).
+    if (!in_range(economy.lane_creep_aggro_radius, 0.0, 1.0e4) || !in_range(economy.lane_creep_aggro_seconds, 0.0, 60.0) ||
+        !in_range(economy.lane_creep_give_up_seconds, 0.1, 60.0) || !in_range(economy.lane_creep_leash_radius, 0.0, 1.0e4)) {
+        return false;
+    }
+    // Lane waves: within a match's length, not more often than a second; the reach within a map's size.
+    if (!in_range(economy.lane_first_wave_seconds, 0.0, 1.0e6) || !in_range(economy.lane_wave_interval_seconds, 1.0, 1.0e6) ||
+        !in_range(economy.lane_waypoint_reach, 0.0, 1.0e4)) {
+        return false;
+    }
+    if (economy.level_xp.size() > 100 || !std::isfinite(economy.xp_share_radius) || !(economy.xp_share_radius > 0.0) ||
+        !std::isfinite(economy.hero_xp_victim_factor) || economy.hero_xp_victim_factor < 0.0) {
+        return false;
+    }
+    // Multi-kill window: at least a tick's worth, at most a minute.
+    if (!in_range(economy.multi_kill_window_seconds, 0.1, 60.0)) return false;
+    if (!in_range(economy.attack_range_buffer, 0.0, 20.0)) return false;
+    if (!in_range(economy.uphill_miss_chance, 0.0, 1.0)) return false;
+    // Couriers: a respawn within an hour, a reach within a map's size (checked against the unit below).
+    if (!in_range(economy.courier_respawn_seconds, 0.0, 3600.0) || !in_range(economy.courier_reach, 0.1, 1.0e3)) {
+        return false;
+    }
+    if (!in_range(economy.item_reach, 0.1, 50.0)) return false;
+    if (!in_range(economy.fountain_radius, 0.0, 100.0) || !in_range(economy.fountain_health_regen_pct, 0.0, 1.0) ||
+        !in_range(economy.fountain_mana_regen_pct, 0.0, 1.0)) {
+        return false;
+    }
+    if (economy.buyback_base_cost < 0 || economy.buyback_base_cost > 1'000'000 || economy.buyback_net_worth_divisor < 1 ||
+        !in_range(economy.buyback_cooldown_seconds, 0.0, 3600.0)) {
+        return false;
+    }
+    // Respawn times: 1-100 levels' worth, each within an hour.
+    if (economy.respawn_seconds.empty() || economy.respawn_seconds.size() > 100) return false;
+    for (const Scalar seconds : economy.respawn_seconds) {
+        if (!in_range(seconds, 0.0, 3600.0)) return false;
+    }
+    std::int32_t previous = 0;
+    for (const std::int32_t xp : economy.level_xp) {  // strictly increasing, positive
+        if (xp <= previous) return false;
+        previous = xp;
+    }
+    return true;
+}
+
+// What one row says about others: every id it names exists and is of the right kind.
+bool valid_references(const GameData& data) {
+    // Cross references: every slot names a known ability, every ability's modifier exists.
+    for (const auto& [id, u] : data.units()) {
+        for (const std::uint32_t slot : u.abilities) {
+            if (slot != 0 && !data.abilities().contains(slot)) return false;
+        }
+        if (!valid_spellbook(u, data)) return false;
+    }
+    for (const auto& [id, a] : data.abilities()) {
+        const ModifierDef* modifier = a.modifier != 0 ? data.modifiers().find(a.modifier) : nullptr;
+        if (a.modifier != 0 && modifier == nullptr) return false;
+        // More than one stack only makes sense for a modifier that stacks.
+        if ((a.modifier_stacks > 1 || a.modifier_stacks_per_level > 0) &&
+            (modifier == nullptr || modifier->stacking != Stacking::Stack)) {
             return false;
         }
-        if (n != 0) std::memcpy(out, bytes.data() + offset, n);
-        offset += n;
-        return true;
     }
-    template <typename T>
-    T pod() {
-        T v{};
-        (void)take(&v, sizeof(T));
-        return v;
+    for (const auto& [id, i] : data.items()) {
+        if (i.ability == 0) continue;
+        const AbilityDef* active = data.ability(i.ability);
+        // Item actives are instant (use_item has no cast point or leap).
+        if (active == nullptr || active->cast_point_seconds > 0.0 || active->leap_speed > 0.0) return false;
     }
-    std::string str() {
-        const std::uint32_t n = pod<std::uint32_t>();
-        if (!good || n > kMaxNameBytes) {
-            good = false;
-            return {};
+    // A camp spawns neutral creeps only, a wave lane creeps only.
+    const auto only_spawns = [&data](const auto& unit_ids, components::UnitKind kind) {
+        return std::all_of(std::begin(unit_ids), std::end(unit_ids), [&](std::uint32_t id) {
+            const UnitDef* def = id != 0 ? data.unit(id) : nullptr;
+            return id == 0 || (def != nullptr && def->kind == static_cast<std::uint32_t>(kind));
+        });
+    };
+    for (const auto& [id, c] : data.camps()) {
+        if (!only_spawns(c.units, components::UnitKind::NeutralCreep)) return false;
+    }
+    for (const auto& [id, w] : data.waves()) {
+        if (!only_spawns(w.units, components::UnitKind::LaneCreep)) return false;
+    }
+    // Runes give known modifiers, the schedule spawns known runes.
+    for (const auto& [id, rune] : data.runes()) {
+        if (rune.modifier != 0 && data.modifiers().find(rune.modifier) == nullptr) return false;
+    }
+    for (const auto& [id, spawn] : data.rune_spawns()) {
+        for (const std::uint32_t rune : spawn.runes) {
+            if (rune != 0 && !data.runes().contains(rune)) return false;
         }
-        std::string s(n, '\0');
-        if (n != 0) (void)take(s.data(), n);
-        return s;
     }
-    std::span<const std::byte> bytes;
-    std::size_t offset = 0;
-    bool good = true;
-};
+    // Rts: a building trains units that are no buildings, a worker builds buildings, nothing else makes anything.
+    const auto is_building = [](const UnitDef& def) { return def.footprint_half_x > 0.0; };
+    for (const auto& [id, u] : data.units()) {
+        for (const std::uint32_t made : u.produces) {
+            if (made == 0) continue;
+            const UnitDef* def = data.unit(made);
+            if (def == nullptr) return false;
+            if (is_building(u) ? is_building(*def) : ((u.flags & kUnitFlagWorker) == 0 || !is_building(*def))) {
+                return false;
+            }
+        }
+    }
+    // The start of an Rts match: a drop-off building and workers.
+    if (data.rts().start_building != 0) {
+        const UnitDef* building = data.unit(data.rts().start_building);
+        if (building == nullptr || (building->flags & kUnitFlagDropOff) == 0) return false;
+    }
+    if (data.rts().start_worker != 0) {
+        const UnitDef* worker = data.unit(data.rts().start_worker);
+        if (worker == nullptr || (worker->flags & kUnitFlagWorker) == 0) return false;
+    }
+    // The courier every player gets is a Courier unit that can move.
+    if (data.economy().courier_unit != 0) {
+        const UnitDef* courier = data.unit(data.economy().courier_unit);
+        if (courier == nullptr || courier->kind != static_cast<std::uint32_t>(components::UnitKind::Courier) ||
+            !(courier->move_speed > 0.0)) {
+            return false;
+        }
+    }
+    return true;
+}
 
-std::uint64_t fnv1a(std::span<const std::byte> data) {
-    std::uint64_t h = 14695981039346656037ull;
-    for (const std::byte b : data) {
-        h ^= static_cast<std::uint64_t>(b);
-        h *= 1099511628211ull;
+// The rows by id; false on a bad row or a repeated id.
+template <typename Row>
+bool index_rows(std::vector<Row>& rows, std::map<std::uint32_t, Row>& by_id) {
+    for (Row& row : rows) {
+        const std::uint32_t id = row.id;
+        if (!valid(row) || !by_id.emplace(id, std::move(row)).second) return false;
     }
-    return h;
+    return true;
+}
+
+template <typename Row>
+std::vector<Row> rows_of(const std::map<std::uint32_t, Row>& by_id) {
+    std::vector<Row> rows;
+    rows.reserve(by_id.size());
+    for (const auto& [id, row] : by_id) rows.push_back(row);
+    return rows;
 }
 
 }  // namespace
 
-std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, ModifierCatalog modifiers,
-                                                 std::vector<AbilityDef> abilities, EconomyRules economy) {
+std::shared_ptr<const GameData> GameData::create(GameDataTables tables) {
+    if (!valid(tables.vision) || !valid_rule_set(static_cast<std::uint32_t>(tables.rule_set)) || !valid(tables.rts) ||
+        !valid(tables.economy)) {
+        return nullptr;
+    }
+    for (const auto& [id, modifier] : tables.modifiers.all()) {
+        if (!valid(modifier)) return nullptr;
+    }
     auto data = std::shared_ptr<GameData>(new GameData());
-    if (economy.start_gold < 0 || economy.income_gold < 0 || !std::isfinite(economy.income_interval_seconds) ||
-        !(economy.income_interval_seconds > 0.0)) {
+    if (!index_rows(tables.units, data->units_) || !index_rows(tables.abilities, data->abilities_) ||
+        !index_rows(tables.items, data->items_) || !index_rows(tables.camps, data->camps_) ||
+        !index_rows(tables.waves, data->waves_) || !index_rows(tables.runes, data->runes_) ||
+        !index_rows(tables.rune_spawns, data->rune_spawns_)) {
         return nullptr;
     }
-    if (economy.level_xp.size() > 100 || !std::isfinite(economy.xp_share_radius) || !(economy.xp_share_radius > 0.0) ||
-        !std::isfinite(economy.hero_xp_victim_factor) || economy.hero_xp_victim_factor < 0.0) {
-        return nullptr;
-    }
-    std::int32_t previous = 0;
-    for (const std::int32_t xp : economy.level_xp) {  // strictly increasing, positive
-        if (xp <= previous) return nullptr;
-        previous = xp;
-    }
-    data->economy_ = economy;
-    for (AbilityDef& a : abilities) {
-        if (!valid(a)) return nullptr;
-        if (!data->abilities_.emplace(a.id, std::move(a)).second) return nullptr;
-    }
-    for (UnitDef& u : units) {
-        if (!valid(u)) return nullptr;
-        if (!data->units_.emplace(u.id, std::move(u)).second) return nullptr;  // duplicate id
-    }
-    for (const auto& [id, d] : modifiers.all()) {
-        if (id != d.id || !valid(d)) return nullptr;
-    }
-    data->modifiers_ = std::move(modifiers);
-    // Cross references: every slot names a known ability, every ability's modifier exists.
-    for (const auto& [id, u] : data->units_) {
-        for (const std::uint32_t slot : u.abilities) {
-            if (slot != 0 && !data->abilities_.contains(slot)) return nullptr;
-        }
-    }
-    for (const auto& [id, a] : data->abilities_) {
-        if (a.modifier != 0 && data->modifiers_.find(a.modifier) == nullptr) return nullptr;
-    }
-    const std::vector<std::byte> blob = data->serialize();
-    data->hash_ = fnv1a(blob);
+    data->modifiers_ = std::move(tables.modifiers);
+    data->economy_ = std::move(tables.economy);
+    data->vision_ = tables.vision;
+    data->rule_set_ = tables.rule_set;
+    data->rts_ = tables.rts;
+    if (!valid_references(*data)) return nullptr;
+    data->hash_ = core::serialization::fnv1a(data->serialize());
     return data;
 }
 
-std::vector<std::byte> GameData::serialize() const {
-    core::serialization::ByteWriter w;
-    w.write_u32(kDataMagic);
-    w.write_u32(kDataFormat);
-    w.write_pod(economy_.start_gold);
-    w.write_pod(economy_.income_gold);
-    w.write_pod(economy_.income_interval_seconds);
-    w.write_pod(economy_.xp_share_radius);
-    w.write_pod(economy_.hero_xp_victim_factor);
-    w.write_u64(economy_.level_xp.size());
-    for (const std::int32_t xp : economy_.level_xp) w.write_pod(xp);
-    w.write_u64(units_.size());
-    for (const auto& [id, u] : units_) {
-        w.write_u32(u.id);
-        w.write_u32(u.kind);
-        write_string(w, u.name);
-        w.write_pod(u.max_health);
-        w.write_pod(u.attack_damage);
-        w.write_pod(u.attack_range);
-        w.write_pod(u.attack_cooldown_seconds);
-        w.write_pod(u.armor);
-        w.write_pod(u.magic_resist);
-        w.write_pod(u.radius);
-        w.write_pod(u.move_speed);
-        w.write_pod(u.attack_kind);
-        w.write_pod(u.attack_windup_seconds);
-        w.write_pod(u.projectile_speed);
-        w.write_pod(u.bounty_min);
-        w.write_pod(u.bounty_max);
-        w.write_pod(u.team_bounty);
-        w.write_pod(u.bounty_per_level);
-        w.write_pod(u.xp_bounty);
-        w.write_pod(u.health_per_level);
-        w.write_pod(u.mana_per_level);
-        w.write_pod(u.damage_per_level);
-        w.write_pod(u.armor_per_level);
-        w.write_pod(u.max_mana);
-        w.write_pod(u.mana_regen_per_second);
-        for (const std::uint32_t a : u.abilities) w.write_u32(a);
-    }
-    w.write_u64(abilities_.size());
-    for (const auto& [id, a] : abilities_) {
-        w.write_u32(a.id);
-        write_string(w, a.name);
-        w.write_u32(a.target);
-        w.write_u32(a.affects);
-        w.write_pod(a.mana_cost);
-        w.write_pod(a.cooldown_seconds);
-        w.write_pod(a.cast_range);
-        w.write_pod(a.radius);
-        w.write_pod(a.damage);
-        w.write_u32(a.damage_type);
-        w.write_pod(a.heal);
-        w.write_u32(a.modifier);
-        w.write_pod(a.modifier_seconds);
-        w.write_u32(a.max_level);
-        w.write_u32(a.unlock_level);
-        w.write_u32(a.level_step);
-        w.write_pod(a.mana_per_level);
-        w.write_pod(a.cooldown_reduction_per_level);
-        w.write_pod(a.damage_per_level);
-        w.write_pod(a.heal_per_level);
-        w.write_pod(a.modifier_seconds_per_level);
-    }
-    w.write_u64(modifiers_.all().size());
-    for (const auto& [id, d] : modifiers_.all()) {
-        w.write_u32(d.id);
-        write_string(w, d.name);
-        w.write_pod(d.duration_seconds);
-        w.write_u32(static_cast<std::uint32_t>(d.stacking));
-        w.write_pod(d.max_stacks);
-        w.write_u32(d.debuff ? 1u : 0u);
-        w.write_u32(static_cast<std::uint32_t>(d.dispel));
-        w.write_pod(d.armor_add);
-        w.write_pod(d.magic_resist_add);
-        w.write_pod(d.attack_damage_add);
-        w.write_pod(d.move_speed_pct);
-        w.write_pod(d.attack_speed_pct);
-        w.write_u32(d.state_flags);
-        w.write_pod(d.pulse_interval_seconds);
-        w.write_pod(d.pulse_damage);
-        w.write_u32(static_cast<std::uint32_t>(d.pulse_type));
-    }
-    return std::vector<std::byte>(w.bytes().begin(), w.bytes().end());
+std::shared_ptr<const GameData> GameData::create(std::vector<UnitDef> units, ModifierCatalog modifiers,
+                                                 std::vector<AbilityDef> abilities) {
+    GameDataTables tables;
+    tables.units = std::move(units);
+    tables.modifiers = std::move(modifiers);
+    tables.abilities = std::move(abilities);
+    return create(std::move(tables));
 }
 
-std::shared_ptr<const GameData> GameData::deserialize(std::span<const std::byte> bytes) {
-    SafeReader r(bytes);
-    if (r.pod<std::uint32_t>() != kDataMagic || r.pod<std::uint32_t>() != kDataFormat) return nullptr;
-    EconomyRules economy;
-    economy.start_gold = r.pod<std::int32_t>();
-    economy.income_gold = r.pod<std::int32_t>();
-    economy.income_interval_seconds = r.pod<Scalar>();
-    economy.xp_share_radius = r.pod<Scalar>();
-    economy.hero_xp_victim_factor = r.pod<Scalar>();
-    const std::uint64_t level_count = r.pod<std::uint64_t>();
-    if (!r.good || level_count > 100) return nullptr;
-    economy.level_xp.clear();
-    for (std::uint64_t i = 0; i < level_count && r.good; ++i) economy.level_xp.push_back(r.pod<std::int32_t>());
-    std::vector<UnitDef> units;
-    const std::uint64_t unit_count = r.pod<std::uint64_t>();
-    if (!r.good || unit_count > kMaxEntries) return nullptr;
-    for (std::uint64_t i = 0; i < unit_count && r.good; ++i) {
-        UnitDef u;
-        u.id = r.pod<std::uint32_t>();
-        u.kind = r.pod<std::uint32_t>();
-        u.name = r.str();
-        u.max_health = r.pod<Scalar>();
-        u.attack_damage = r.pod<Scalar>();
-        u.attack_range = r.pod<Scalar>();
-        u.attack_cooldown_seconds = r.pod<Scalar>();
-        u.armor = r.pod<Scalar>();
-        u.magic_resist = r.pod<Scalar>();
-        u.radius = r.pod<Scalar>();
-        u.move_speed = r.pod<Scalar>();
-        u.attack_kind = r.pod<std::int32_t>();
-        u.attack_windup_seconds = r.pod<Scalar>();
-        u.projectile_speed = r.pod<Scalar>();
-        u.bounty_min = r.pod<std::int32_t>();
-        u.bounty_max = r.pod<std::int32_t>();
-        u.team_bounty = r.pod<std::int32_t>();
-        u.bounty_per_level = r.pod<std::int32_t>();
-        u.xp_bounty = r.pod<std::int32_t>();
-        u.health_per_level = r.pod<Scalar>();
-        u.mana_per_level = r.pod<Scalar>();
-        u.damage_per_level = r.pod<Scalar>();
-        u.armor_per_level = r.pod<Scalar>();
-        u.max_mana = r.pod<Scalar>();
-        u.mana_regen_per_second = r.pod<Scalar>();
-        for (std::uint32_t& a : u.abilities) a = r.pod<std::uint32_t>();
-        units.push_back(std::move(u));
-    }
-    std::vector<AbilityDef> abilities;
-    const std::uint64_t ability_count = r.pod<std::uint64_t>();
-    if (!r.good || ability_count > kMaxEntries) return nullptr;
-    for (std::uint64_t i = 0; i < ability_count && r.good; ++i) {
-        AbilityDef a;
-        a.id = r.pod<std::uint32_t>();
-        a.name = r.str();
-        a.target = r.pod<std::uint32_t>();
-        a.affects = r.pod<std::uint32_t>();
-        a.mana_cost = r.pod<Scalar>();
-        a.cooldown_seconds = r.pod<Scalar>();
-        a.cast_range = r.pod<Scalar>();
-        a.radius = r.pod<Scalar>();
-        a.damage = r.pod<Scalar>();
-        a.damage_type = r.pod<std::uint32_t>();
-        a.heal = r.pod<Scalar>();
-        a.modifier = r.pod<std::uint32_t>();
-        a.modifier_seconds = r.pod<Scalar>();
-        a.max_level = r.pod<std::uint32_t>();
-        a.unlock_level = r.pod<std::uint32_t>();
-        a.level_step = r.pod<std::uint32_t>();
-        a.mana_per_level = r.pod<Scalar>();
-        a.cooldown_reduction_per_level = r.pod<Scalar>();
-        a.damage_per_level = r.pod<Scalar>();
-        a.heal_per_level = r.pod<Scalar>();
-        a.modifier_seconds_per_level = r.pod<Scalar>();
-        abilities.push_back(std::move(a));
-    }
-    ModifierCatalog catalog;
-    const std::uint64_t mod_count = r.pod<std::uint64_t>();
-    if (!r.good || mod_count > kMaxEntries) return nullptr;
-    for (std::uint64_t i = 0; i < mod_count && r.good; ++i) {
-        ModifierDef d;
-        d.id = r.pod<std::uint32_t>();
-        d.name = r.str();
-        d.duration_seconds = r.pod<Scalar>();
-        const std::uint32_t stacking = r.pod<std::uint32_t>();
-        d.max_stacks = r.pod<std::int32_t>();
-        d.debuff = r.pod<std::uint32_t>() != 0;
-        const std::uint32_t dispel = r.pod<std::uint32_t>();
-        d.armor_add = r.pod<Scalar>();
-        d.magic_resist_add = r.pod<Scalar>();
-        d.attack_damage_add = r.pod<Scalar>();
-        d.move_speed_pct = r.pod<Scalar>();
-        d.attack_speed_pct = r.pod<Scalar>();
-        d.state_flags = r.pod<std::uint32_t>();
-        d.pulse_interval_seconds = r.pod<Scalar>();
-        d.pulse_damage = r.pod<Scalar>();
-        const std::uint32_t pulse_type = r.pod<std::uint32_t>();
-        if (stacking > static_cast<std::uint32_t>(Stacking::Independent) ||
-            dispel > static_cast<std::uint32_t>(DispelLevel::Strong) ||
-            pulse_type > static_cast<std::uint32_t>(components::DamageType::Pure)) {
-            return nullptr;
-        }
-        d.stacking = static_cast<Stacking>(stacking);
-        d.dispel = static_cast<DispelLevel>(dispel);
-        d.pulse_type = static_cast<components::DamageType>(pulse_type);
-        catalog.add(d);
-    }
-    if (!r.good || r.offset != bytes.size()) return nullptr;  // short, or trailing garbage
-    return create(std::move(units), std::move(catalog), std::move(abilities), economy);
+GameDataTables GameData::tables() const {
+    GameDataTables tables;
+    tables.rule_set = rule_set_;
+    tables.economy = economy_;
+    tables.vision = vision_;
+    tables.rts = rts_;
+    tables.units = rows_of(units_);
+    tables.modifiers = modifiers_;
+    tables.abilities = rows_of(abilities_);
+    tables.items = rows_of(items_);
+    tables.camps = rows_of(camps_);
+    tables.waves = rows_of(waves_);
+    tables.runes = rows_of(runes_);
+    tables.rune_spawns = rows_of(rune_spawns_);
+    return tables;
 }
 
-const std::shared_ptr<const GameData>& GameData::builtin() {
-    static const std::shared_ptr<const GameData> data = [] {
-        std::vector<UnitDef> units;
-        UnitDef u;
-
-        u = {};
-        u.id = kUnitFootman; u.name = "footman"; u.kind = static_cast<std::uint32_t>(components::UnitKind::Hero);
-        u.max_health = 140.0; u.attack_damage = 14.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 0.9;
-        u.armor = 2.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
-        u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.25;
-        u.bounty_min = u.bounty_max = 125; u.bounty_per_level = 8;  // hero: 125 + 8 x level
-        u.xp_bounty = 100;
-        u.health_per_level = 90.0; u.damage_per_level = 3.0; u.armor_per_level = 0.3; u.mana_per_level = 30.0;
-        u.max_mana = 100.0; u.mana_regen_per_second = 1.0; u.abilities[0] = kAbilityWarCry; u.abilities[1] = kAbilityHammer;
-        units.push_back(u);
-
-        u = {};
-        u.id = kUnitArcher; u.name = "archer"; u.kind = static_cast<std::uint32_t>(components::UnitKind::Hero);
-        u.max_health = 90.0; u.attack_damage = 11.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
-        u.armor = 0.0; u.magic_resist = 0.25; u.radius = 0.5; u.move_speed = 6.0;
-        u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.3; u.projectile_speed = 30.0;
-        u.bounty_min = u.bounty_max = 125; u.bounty_per_level = 8;
-        u.xp_bounty = 100;
-        u.health_per_level = 60.0; u.damage_per_level = 3.0; u.armor_per_level = 0.2; u.mana_per_level = 40.0;
-        u.max_mana = 150.0; u.mana_regen_per_second = 1.5;
-        u.abilities[0] = kAbilityFireBolt; u.abilities[1] = kAbilityFrostNova; u.abilities[2] = kAbilityPoisonDart;
-        u.abilities[3] = kAbilityMeteor;
-        units.push_back(u);
-
-        u = {};
-        u.id = kUnitScout; u.name = "scout"; u.kind = static_cast<std::uint32_t>(components::UnitKind::Hero);
-        u.max_health = 100.0; u.attack_damage = 12.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 0.8;
-        u.radius = 0.5; u.move_speed = 8.0;
-        units.push_back(u);
-
-        u = {};
-        u.id = kUnitMeleeCreep; u.name = "melee creep"; u.kind = static_cast<std::uint32_t>(components::UnitKind::LaneCreep);
-        u.max_health = 550.0; u.attack_damage = 21.0; u.attack_range = 2.5; u.attack_cooldown_seconds = 1.0;
-        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 34; u.bounty_max = 39; u.xp_bounty = 57;
-        u.attack_kind = components::AttackProfile::kMelee; u.attack_windup_seconds = 0.4;
-        units.push_back(u);
-
-        u = {};
-        u.id = kUnitRangedCreep; u.name = "ranged creep"; u.kind = static_cast<std::uint32_t>(components::UnitKind::LaneCreep);
-        u.max_health = 300.0; u.attack_damage = 25.0; u.attack_range = 15.0; u.attack_cooldown_seconds = 1.0;
-        u.radius = 0.5; u.move_speed = 5.5; u.bounty_min = 43; u.bounty_max = 52; u.xp_bounty = 69;
-        u.attack_kind = components::AttackProfile::kRanged; u.attack_windup_seconds = 0.5; u.projectile_speed = 30.0;
-        units.push_back(u);
-
-        std::vector<AbilityDef> abilities;
-        AbilityDef a;
-        const auto u32 = [](auto e) { return static_cast<std::uint32_t>(e); };
-
-        a = {};
-        a.id = kAbilityFireBolt; a.name = "fire bolt"; a.target = u32(AbilityTarget::Unit);
-        a.mana_cost = 25.0; a.cooldown_seconds = 4.0; a.cast_range = 12.0; a.damage = 60.0;
-        a.damage_per_level = 30.0; a.mana_per_level = 5.0;
-        abilities.push_back(a);
-
-        a = {};
-        a.id = kAbilityFrostNova; a.name = "frost nova"; a.target = u32(AbilityTarget::Point);
-        a.mana_cost = 40.0; a.cooldown_seconds = 8.0; a.cast_range = 12.0; a.radius = 6.0; a.damage = 40.0;
-        a.damage_per_level = 20.0; a.cooldown_reduction_per_level = 0.5;
-        a.modifier = kModSlow; a.modifier_seconds = 4.0; a.modifier_seconds_per_level = 0.5;
-        abilities.push_back(a);
-
-        a = {};
-        a.id = kAbilityWarCry; a.name = "war cry"; a.target = u32(AbilityTarget::None);
-        a.affects = u32(AbilityAffects::Allies);
-        a.mana_cost = 50.0; a.cooldown_seconds = 20.0; a.radius = 8.0;
-        a.modifier = kModHaste; a.modifier_seconds = 6.0; a.modifier_seconds_per_level = 1.0;
-        abilities.push_back(a);
-
-        a = {};
-        a.id = kAbilityPoisonDart; a.name = "poison dart"; a.target = u32(AbilityTarget::Unit);
-        a.mana_cost = 30.0; a.cooldown_seconds = 6.0; a.cast_range = 14.0;
-        a.modifier = kModPoison; a.modifier_seconds = 8.0; a.modifier_seconds_per_level = 2.0;
-        abilities.push_back(a);
-
-        a = {};
-        a.id = kAbilityHammer; a.name = "hammer"; a.target = u32(AbilityTarget::Unit);
-        a.mana_cost = 60.0; a.cooldown_seconds = 12.0; a.cast_range = 6.0; a.damage = 50.0;
-        a.damage_type = u32(components::DamageType::Physical);
-        a.damage_per_level = 25.0; a.cooldown_reduction_per_level = 1.0;
-        a.modifier = kModStun; a.modifier_seconds = 2.0; a.modifier_seconds_per_level = 0.25;
-        abilities.push_back(a);
-
-        a = {};
-        a.id = kAbilityMeteor; a.name = "meteor"; a.target = u32(AbilityTarget::Point);
-        a.mana_cost = 150.0; a.cooldown_seconds = 60.0; a.cast_range = 15.0; a.radius = 8.0; a.damage = 150.0;
-        a.damage_per_level = 100.0; a.mana_per_level = 50.0;
-        a.max_level = 3; a.unlock_level = 6; a.level_step = 6;
-        abilities.push_back(a);
-
-        return GameData::create(std::move(units), builtin_catalog(), std::move(abilities), EconomyRules{});
-    }();
-    return data;
+std::vector<std::uint32_t> hero_pool(const GameData& data) {
+    std::vector<std::uint32_t> ids;
+    for (const auto& [id, def] : data.units()) {  // ordered map: ascending ids
+        if ((def.flags & kUnitFlagHeroPool) != 0) ids.push_back(id);
+    }
+    return ids;
 }
 
 }  // namespace thalassa::sim

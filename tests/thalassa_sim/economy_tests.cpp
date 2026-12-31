@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_game_data.hpp"
 #include "thalassa/core/serialization/byte_stream.hpp"
 #include "thalassa/sim/abilities.hpp"
 #include "thalassa/sim/commands.hpp"
@@ -202,5 +203,5 @@ TEST_CASE("economy: data validation and round trip", "[economy][data]") {
     CHECK(sim::GameData::create({u}, sim::builtin_catalog()) != nullptr);
     sim::EconomyRules bad;
     bad.income_interval_seconds = 0.0;
-    CHECK(sim::GameData::create({u}, sim::builtin_catalog(), {}, bad) == nullptr);
+    CHECK(sim::test::data_of({u}, {}, bad) == nullptr);
 }

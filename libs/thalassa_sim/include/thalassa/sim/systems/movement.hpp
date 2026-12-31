@@ -15,15 +15,19 @@ class PathPlanner;
 //   1. steering_system: for every entity with (Position, Destination),
 //      sets Velocity to point toward the destination at the entity's
 //      configured speed, or — if this tick's travel distance
-//      (speed * dt) would reach or pass the destination — snaps Position
-//      directly to the target, zeroes Velocity, and removes Destination.
-//      That snap-on-final-step is not an optimization, it's a correctness
-//      requirement: without it, an entity whose per-tick step is larger
-//      than arrival_radius (the common case — a small arrival_radius like
-//      0.1 units is much smaller than a typical multi-unit-per-tick step)
-//      would overshoot the target every tick, flip direction, overshoot
-//      back, and oscillate around the destination forever without ever
-//      landing inside arrival_radius.
+//      (speed * dt) would reach or pass the destination — puts Position
+//      exactly on the target, zeroes Velocity, and removes Destination.
+//      That landing on the final step is not an optimization, it's a
+//      correctness requirement: without it, an entity whose per-tick step
+//      is larger than arrival_radius would overshoot the target every
+//      tick, flip direction, overshoot back, and oscillate around the
+//      destination forever. An entity within arrival_radius whose step
+//      does not reach the target stops where it stands (arrived, no
+//      teleport): no entity ever moves further than one step per tick.
+//      Player move orders use radius 0 (they end exactly on the target,
+//      like a nav-map route); chase uses a stop distance. A leaping unit
+//      and one finishing an attack (its backswing, systems/combat.hpp)
+//      keep their Destination but do not walk yet.
 //   2. integration_system: for every entity with (Position, Velocity),
 //      applies `position += velocity * dt`. Runs over ALL entities with
 //      Velocity, not just ones with an active Destination, so future
@@ -49,5 +53,11 @@ void steering_system(core::ecs::World& world, core::Scalar dt_seconds);
 // `planner` may be null (then truncated routes simply end).
 void steering_system(core::ecs::World& world, core::Scalar dt_seconds, nav::PathPlanner* planner);
 void integration_system(core::ecs::World& world, core::Scalar dt_seconds);
+
+// Ends a unit's walk: its Destination and Path go and it stands still at once (zero Velocity). Every place that takes
+// a walk away (an attack order, a cast, a chase in reach, an attack-move or a creep AI switching to a fight) uses this:
+// removing only the Destination left the last step's Velocity, and integration_system slid the unit on while it
+// attacked or cast.
+void stop_walking(core::ecs::World& world, core::ecs::Entity e);
 
 }  // namespace thalassa::sim::systems

@@ -14,6 +14,7 @@
 #include "thalassa/sim/replay.hpp"
 #include "thalassa/sim/replay_recording.hpp"
 #include "thalassa/sim/sim_world.hpp"
+#include "test_game_data.hpp"
 
 using namespace thalassa;
 using core::SimTick;
@@ -41,8 +42,11 @@ std::shared_ptr<const NavMap> walled_map() {
     return NavMap::create(std::move(g), {0.5});
 }
 
+// Chase mechanics without fog of war (most chases here start far beyond vision range); the fog rules for attack
+// orders are tested in vision_tests.cpp.
 struct Scene {
     explicit Scene(std::shared_ptr<const NavMap> map = nullptr) : world(1) {
+        world.set_game_data(sim::test::builtin_without_fog());
         if (map) world.set_nav_map(std::move(map));
     }
     // team 0 = attackers, team 1 = defenders; melee by default.
@@ -179,6 +183,7 @@ TEST_CASE("chase: a snapshot taken mid-chase continues exactly like the original
     core::serialization::ByteWriter w;
     sim::save_world(a.world, w);
     SimWorld b(1);
+    b.set_game_data(a.world.game_data());
     b.set_nav_map(map);
     core::serialization::ByteReader r(w.bytes());
     sim::load_world(b, r);
@@ -192,6 +197,7 @@ TEST_CASE("chase: a snapshot taken mid-chase continues exactly like the original
 
 TEST_CASE("chase: replays with attack orders play back bit-exact", "[chase][replay]") {
     sim::ReplayRecorder rec(3, 1.0 / 60.0, 30);
+    rec.set_game_data(sim::test::builtin_without_fog());  // the prey starts 40 m away, far beyond vision
     rec.set_nav_map(walled_map());
     Command h = Command::spawn_unit(at(10.0, 10.0), core::PlayerId{1}, 0, 100.0, 10.0, 3.0, 0.5).as_melee(0.1).with_radius(0.4);
     Command p = Command::spawn_unit(at(50.0, 10.0), core::PlayerId{2}, 1, 1000.0, 10.0, 3.0, 0.5).as_melee(0.1).with_radius(0.4);

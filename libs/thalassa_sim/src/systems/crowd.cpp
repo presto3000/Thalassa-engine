@@ -6,6 +6,8 @@
 #include "thalassa/core/math/vector.hpp"
 #include "thalassa/sim/components.hpp"
 #include "thalassa/sim/stats.hpp"
+#include "thalassa/sim/systems/combat.hpp"
+#include "thalassa/sim/systems/movement.hpp"
 
 namespace thalassa::sim::systems {
 
@@ -25,7 +27,6 @@ struct Agent {
     Entity entity;
     Vec3 position;
     Scalar radius = 0.0;
-    bool moving = false;
 };
 
 bool blocked_at(const nav::NavWorld* nav, Scalar radius, const Vec3& p) {
@@ -33,6 +34,16 @@ bool blocked_at(const nav::NavWorld* nav, Scalar radius, const Vec3& p) {
     const nav::NavGrid& grid = nav->grid(nav->map().class_for_radius(radius));
     const auto cell = grid.to_cell(p);
     return !cell || grid.blocked(*cell);
+}
+
+// How much a unit yields to an overlapping one: a unit swinging (an attack's windup or backswing) holds its ground
+// (Dota: an attacker is not shoved off its target), a walker yields fully, an idle unit a little.
+Scalar yield_weight(const core::ecs::World& world, Entity e, const CrowdParams& params) {
+    if (world.has<components::AttackState>(e) &&
+        world.get<components::AttackState>(e).phase != components::AttackState::kIdle) {
+        return params.attacking_weight;
+    }
+    return world.has<Destination>(e) ? 1.0 : params.idle_weight;
 }
 
 }  // namespace
@@ -43,8 +54,9 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
     std::vector<Agent> agents;
     Scalar max_radius = 0.0;
     world.each<Position, Radius>([&](Entity e, Position& pos, Radius& radius) {
-        if (!(radius.value > 0.0)) return;
-        agents.push_back(Agent{e, pos.value, radius.value, world.has<Destination>(e)});
+        // A leaping unit flies over the crowd; a phasing one (a gathering worker) walks through it.
+        if (!(radius.value > 0.0) || world.has<components::Leap>(e) || world.has<components::Phasing>(e)) return;
+        agents.push_back(Agent{e, pos.value, radius.value});
         if (radius.value > max_radius) max_radius = radius.value;
     });
     if (agents.empty()) return false;
@@ -57,15 +69,17 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
         const Agent& a = agents[i];
         near.clear();
         index.query_radius(a.position, a.radius + max_radius, near);
-        const Scalar weight_a = a.moving ? 1.0 : params.idle_weight;
+        const Scalar weight_a = yield_weight(world, a.entity, params);
         Vec3 total{0.0, 0.0, 0.0};
         for (const Entity other : near) {
             if (other == a.entity) continue;
-            if (!world.has<Radius>(other)) continue;
+            if (!world.has<Radius>(other) || world.has<components::Leap>(other) || world.has<components::Phasing>(other)) {
+                continue;
+            }
             const Scalar other_radius = world.get<Radius>(other).value;
             if (!(other_radius > 0.0)) continue;
             const Vec3 other_pos = world.get<Position>(other).value;  // unchanged so far: nothing is written in this pass
-            const Scalar weight_b = world.has<Destination>(other) ? 1.0 : params.idle_weight;
+            const Scalar weight_b = yield_weight(world, other, params);
 
             const Scalar dx = a.position.x - other_pos.x;
             const Scalar dy = a.position.y - other_pos.y;
@@ -83,7 +97,8 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
                 nx = a.entity.index() < other.index() ? -1.0 : 1.0;
             }
             const Scalar overlap = min_dist - dist;
-            const Scalar share = weight_a / (weight_a + weight_b);
+            const Scalar weights = weight_a + weight_b;
+            const Scalar share = weights > 0.0 ? weight_a / weights : 0.5;  // two units holding their ground: halves
             const Scalar amount = overlap * params.push_fraction * share;
             total.x += nx * amount;
             total.y += ny * amount;
@@ -125,7 +140,8 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
     // Pass 3: stall detection for ordered agents; tidy up progress of unordered ones.
     for (const Agent& a : agents) {
         const Entity e = a.entity;
-        if (!world.has<Destination>(e)) {
+        // Without an order, or held by an attack's backswing (its walk has not started yet): no window runs.
+        if (!world.has<Destination>(e) || attack_backswing_holds(world, e)) {
             if (world.has<MoveProgress>(e)) world.remove<MoveProgress>(e);
             continue;
         }
@@ -152,10 +168,8 @@ bool crowd_system(core::ecs::World& world, const SpatialIndex& index, const nav:
             if (a.radius * 4.0 > near_limit) near_limit = a.radius * 4.0;
             const std::uint32_t limit = goal_dist <= near_limit ? params.stalled_windows_near : params.stalled_windows_far;
             if (progress.stalled_windows >= limit) {  // give up: rest here
-                if (world.has<Path>(e)) world.remove<Path>(e);
-                world.remove<Destination>(e);
+                stop_walking(world, e);
                 world.remove<MoveProgress>(e);
-                world.emplace<Velocity>(e, Velocity{Vec3{0.0, 0.0, 0.0}});
                 continue;
             }
         }

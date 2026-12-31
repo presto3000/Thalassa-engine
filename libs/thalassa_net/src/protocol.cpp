@@ -2,6 +2,9 @@
 
 #include <cmath>
 
+#include "thalassa/sim/courier.hpp"
+#include "thalassa/sim/spellbook.hpp"
+
 namespace thalassa::net {
 
 namespace {
@@ -60,7 +63,7 @@ void write_command(WireWriter& w, const sim::Command& c) {
 bool read_command(WireReader& r, sim::Command& out) {
     sim::Command c;
     const std::uint8_t type = r.u8();
-    if (type > static_cast<std::uint8_t>(sim::Command::Type::LearnAbility)) return false;
+    if (type > static_cast<std::uint8_t>(sim::Command::Type::BuyBack)) return false;
     c.type = static_cast<sim::Command::Type>(type);
     const std::uint32_t index = r.u32();
     const std::uint32_t generation = r.u32();
@@ -91,6 +94,17 @@ bool read_command(WireReader& r, sim::Command& out) {
         return false;
     }
     if (c.attack_kind != sim::Command::kNoProfile && c.attack_kind != 0 && c.attack_kind != 1) return false;
+    if (c.type == sim::Command::Type::MoveTo && c.unit_type > sim::Command::kAttackMove) return false;
+    if (c.type == sim::Command::Type::CourierOrder && c.unit_type > sim::kCourierReturn) return false;
+    if (c.type == sim::Command::Type::SetLoadout && !sim::loadout_in_range(c.unit_type)) return false;
+    if ((c.type == sim::Command::Type::DropItem || c.type == sim::Command::Type::GiveItem) &&
+        c.unit_type >= sim::components::kItemSlots) {
+        return false;
+    }
+    if (c.type == sim::Command::Type::CancelProduction && c.unit_type >= sim::components::kProductionQueue &&
+        c.unit_type != sim::Command::kCancelConstruction) {
+        return false;
+    }
     out = c;
     return true;
 }
@@ -104,6 +118,19 @@ std::optional<MessageType> peek_type(std::span<const std::byte> message) {
         case MessageType::Welcome:
         case MessageType::Reject:
         case MessageType::Batch:
+        case MessageType::ServerInfoRequest:
+        case MessageType::DesyncReport:
+        case MessageType::ServerInfo:
+        case MessageType::StateHashes:
+        case MessageType::MatchEnded:
+        case MessageType::Login:
+        case MessageType::QueueJoin:
+        case MessageType::QueueLeave:
+        case MessageType::PickHero:
+        case MessageType::LoginOk:
+        case MessageType::QueueStatus:
+        case MessageType::LobbyState:
+        case MessageType::MatchStart:
             return static_cast<MessageType>(message[0]);
     }
     return std::nullopt;
@@ -116,6 +143,8 @@ std::vector<std::byte> encode(const HelloMsg& m) {
     w.u32(m.match_id);
     w.u64(m.nav_hash);
     w.u64(m.data_hash);
+    w.u64(m.map_hash);
+    w.u64(m.seat_token);
     return w.take();
 }
 
@@ -144,6 +173,8 @@ std::vector<std::byte> encode(const WelcomeMsg& m) {
     w.u64(m.server_tick);
     w.u64(m.nav_hash);
     w.u64(m.data_hash);
+    w.u64(m.map_hash);
+    w.u8(m.waiting_for_players ? 1 : 0);
     return w.take();
 }
 
@@ -171,9 +202,12 @@ std::optional<HelloMsg> decode_hello(std::span<const std::byte> message) {
     if (!expect_type(r, MessageType::Hello)) return std::nullopt;
     HelloMsg m;
     m.version = r.u32();
+    if (r.ok() && m.version != kProtocolVersion) return HelloMsg{m.version, 0, 0, 0, 0, 0};  // see HelloMsg
     m.match_id = r.u32();
     m.nav_hash = r.u64();
     m.data_hash = r.u64();
+    m.map_hash = r.u64();
+    m.seat_token = r.u64();
     return finish(r, m);
 }
 
@@ -198,6 +232,10 @@ std::optional<WelcomeMsg> decode_welcome(std::span<const std::byte> message) {
     m.server_tick = r.u64();
     m.nav_hash = r.u64();
     m.data_hash = r.u64();
+    m.map_hash = r.u64();
+    const std::uint8_t waiting = r.u8();
+    if (waiting > 1) return std::nullopt;
+    m.waiting_for_players = waiting == 1;
     if (r.ok() && !(finite(m.tick_duration_seconds) && m.tick_duration_seconds > 0.0)) return std::nullopt;
     return finish(r, m);
 }
@@ -206,7 +244,7 @@ std::optional<RejectMsg> decode_reject(std::span<const std::byte> message) {
     WireReader r(message);
     if (!expect_type(r, MessageType::Reject)) return std::nullopt;
     const std::uint8_t reason = r.u8();
-    if (reason < 1 || reason > 5) return std::nullopt;
+    if (reason < 1 || reason > 8) return std::nullopt;
     RejectMsg m;
     m.reason = static_cast<RejectReason>(reason);
     return finish(r, m);
@@ -227,6 +265,126 @@ std::optional<BatchMsg> decode_batch(std::span<const std::byte> message) {
         m.entries.push_back(e);
     }
     return finish(r, std::move(m));
+}
+
+std::vector<std::byte> encode(const ServerInfoRequestMsg& m) {
+    WireWriter w;
+    w.u8(static_cast<std::uint8_t>(MessageType::ServerInfoRequest));
+    w.u32(m.version);
+    w.u64(m.data_hash);
+    return w.take();
+}
+
+std::vector<std::byte> encode(const ServerInfoMsg& m) {
+    WireWriter w;
+    w.u8(static_cast<std::uint8_t>(MessageType::ServerInfo));
+    w.u32(m.version);  // first, in every version (see ServerInfoMsg)
+    w.u64(m.data_hash);
+    w.f64(m.uptime_seconds);
+    w.u32(m.players);
+    w.u32(m.matches);
+    w.u32(m.max_clients);
+    w.u32(m.team_size);
+    w.u32(m.searching);
+    return w.take();
+}
+
+std::optional<ServerInfoRequestMsg> decode_server_info_request(std::span<const std::byte> message) {
+    WireReader r(message);
+    if (!expect_type(r, MessageType::ServerInfoRequest)) return std::nullopt;
+    ServerInfoRequestMsg m;
+    m.version = r.u32();
+    m.data_hash = r.u64();
+    return finish(r, m);
+}
+
+std::optional<ServerInfoMsg> decode_server_info(std::span<const std::byte> message) {
+    WireReader r(message);
+    if (!expect_type(r, MessageType::ServerInfo)) return std::nullopt;
+    ServerInfoMsg m;
+    m.version = r.u32();
+    if (!r.ok()) return std::nullopt;
+    if (m.version != kProtocolVersion) {
+        ServerInfoMsg other;  // another version's layout: only its version is known
+        other.version = m.version;
+        return other;
+    }
+    m.data_hash = r.u64();
+    m.uptime_seconds = r.f64();
+    m.players = r.u32();
+    m.matches = r.u32();
+    m.max_clients = r.u32();
+    m.team_size = r.u32();
+    m.searching = r.u32();
+    if (r.ok() && !(finite(m.uptime_seconds) && m.uptime_seconds >= 0.0)) return std::nullopt;
+    return finish(r, m);
+}
+
+std::vector<std::byte> encode(const StateHashesMsg& m) {
+    WireWriter w;
+    w.u8(static_cast<std::uint8_t>(MessageType::StateHashes));
+    w.u16(static_cast<std::uint16_t>(m.hashes.size()));
+    for (const StateHash& h : m.hashes) {
+        w.u64(h.tick);
+        w.u64(h.checksum);
+    }
+    return w.take();
+}
+
+std::optional<StateHashesMsg> decode_state_hashes(std::span<const std::byte> message) {
+    WireReader r(message);
+    if (!expect_type(r, MessageType::StateHashes)) return std::nullopt;
+    const std::uint16_t count = r.u16();
+    if (!r.ok() || count > max_state_hashes(1500) || r.remaining() != std::size_t{count} * 16) return std::nullopt;
+    StateHashesMsg m;
+    m.hashes.reserve(count);
+    for (std::uint16_t i = 0; i < count; ++i) {
+        StateHash h;
+        h.tick = r.u64();
+        h.checksum = r.u64();
+        m.hashes.push_back(h);
+    }
+    return finish(r, std::move(m));
+}
+
+std::vector<std::byte> encode(const DesyncReportMsg& m) {
+    WireWriter w;
+    w.u8(static_cast<std::uint8_t>(MessageType::DesyncReport));
+    w.u64(m.tick);
+    w.u64(m.client_checksum);
+    return w.take();
+}
+
+std::optional<DesyncReportMsg> decode_desync_report(std::span<const std::byte> message) {
+    WireReader r(message);
+    if (!expect_type(r, MessageType::DesyncReport)) return std::nullopt;
+    DesyncReportMsg m;
+    m.tick = r.u64();
+    m.client_checksum = r.u64();
+    return finish(r, m);
+}
+
+std::vector<std::byte> encode(const MatchEndedMsg& m) {
+    WireWriter w;
+    w.u8(static_cast<std::uint8_t>(MessageType::MatchEnded));
+    w.u32(m.match_id);
+    w.u64(m.end_tick);
+    w.i32(m.winner_team);
+    w.u8(static_cast<std::uint8_t>(m.reason));
+    return w.take();
+}
+
+std::optional<MatchEndedMsg> decode_match_ended(std::span<const std::byte> message) {
+    WireReader r(message);
+    if (!expect_type(r, MessageType::MatchEnded)) return std::nullopt;
+    MatchEndedMsg m;
+    m.match_id = r.u32();
+    m.end_tick = r.u64();
+    m.winner_team = r.i32();
+    const std::uint8_t reason = r.u8();
+    if (r.ok() && (reason < 1 || reason > 2)) return std::nullopt;
+    m.reason = static_cast<MatchEndReason>(reason);
+    return finish(r, m);
 }
 
 }  // namespace thalassa::net

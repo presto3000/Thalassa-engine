@@ -1,5 +1,10 @@
+#include <string>
+#include <type_traits>
+#include <vector>
+
 #include <catch2/catch_test_macros.hpp>
 
+#include "thalassa/core/ecs/component_list.hpp"
 #include "thalassa/core/ecs/world.hpp"
 
 using thalassa::core::ecs::Entity;
@@ -206,4 +211,19 @@ TEST_CASE("each<T1,T2,T3> is correct regardless of which pool is smallest", "[ec
     REQUIRE(run(10, 0, 0) == 1);   // Health/Team pools are smallest (tied)
     REQUIRE(run(0, 10, 0) == 1);   // Position/Team pools are smallest (tied)
     REQUIRE(run(0, 0, 10) == 1);   // Position/Health pools are smallest (tied)
+}
+
+TEST_CASE("ComponentList walks each of its types once, in list order", "[ecs]") {
+    using List = thalassa::core::ecs::ComponentList<Health, Position>;
+    STATIC_REQUIRE(List::size == 2);
+    STATIC_REQUIRE(List::contains<Position>);
+    STATIC_REQUIRE_FALSE(List::contains<int>);
+    STATIC_REQUIRE(thalassa::core::ecs::ComponentList<>::size == 0);
+
+    std::vector<std::string> order;
+    List::for_each([&](auto tag) {
+        using T = typename decltype(tag)::type;
+        order.emplace_back(std::is_same_v<T, Health> ? "Health" : "Position");
+    });
+    REQUIRE(order == std::vector<std::string>{"Health", "Position"});
 }

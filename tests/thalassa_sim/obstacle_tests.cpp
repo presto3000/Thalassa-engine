@@ -13,6 +13,7 @@
 #include "thalassa/sim/replay.hpp"
 #include "thalassa/sim/replay_recording.hpp"
 #include "thalassa/sim/sim_world.hpp"
+#include "test_game_data.hpp"
 
 using namespace thalassa;
 using core::SimTick;
@@ -37,8 +38,12 @@ std::shared_ptr<const NavMap> open_map(std::vector<double> radii = {0.5}) {
     return NavMap::create(NavGrid(1.0, 0.0, 0.0, 60, 60), std::move(radii));
 }
 
+// Without fog of war: attack orders on buildings across the map (fog rules: vision_tests.cpp).
 struct Scene {
-    explicit Scene(std::shared_ptr<const NavMap> map) : world(1) { world.set_nav_map(std::move(map)); }
+    explicit Scene(std::shared_ptr<const NavMap> map) : world(1) {
+        world.set_game_data(sim::test::builtin_without_fog());
+        world.set_nav_map(std::move(map));
+    }
     Entity spawn(Vec3 p, double radius = 0.0, double speed_hp = 1.0e6) {
         Command c = Command::spawn_unit(p, core::PlayerId{1}, 0, speed_hp, 10.0, 3.0, 0.5).as_melee(0.1);
         c.radius = radius;
@@ -240,6 +245,7 @@ TEST_CASE("obstacles: a snapshot restores the same working grids and the run con
     core::serialization::ByteWriter w;
     sim::save_world(a.world, w);
     SimWorld b(1);
+    b.set_game_data(a.world.game_data());
     b.set_nav_map(map);
     core::serialization::ByteReader r(w.bytes());
     sim::load_world(b, r);
@@ -257,6 +263,7 @@ TEST_CASE("obstacles: a snapshot restores the same working grids and the run con
 
 TEST_CASE("obstacles: replays with building and tree commands play back bit-exact", "[obstacle][replay]") {
     sim::ReplayRecorder rec(5, 1.0 / 60.0, 30);
+    rec.set_game_data(sim::test::builtin_without_fog());  // the unit attacks a tree from across the map
     rec.set_nav_map(open_map({0.5}));
     const Entity unit = rec.submit(Command::spawn_unit(at(5.0, 30.0), core::PlayerId{1}, 0, 100.0, 10.0, 3.0, 0.5)
                                        .as_melee(0.1).with_radius(0.4)).front();

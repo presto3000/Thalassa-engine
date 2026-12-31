@@ -38,7 +38,7 @@ std::vector<Vec3> spread_slots(const Vec3& center, std::size_t count, Scalar spa
 }
 
 std::vector<Command> plan_group_move(const core::ecs::World& world, const std::vector<Entity>& units,
-                                     const Vec3& center, Scalar speed, Scalar spacing) {
+                                     const Vec3& center, Scalar speed, Scalar spacing, bool attack_move) {
     struct Item {
         Entity entity;
         Scalar dist_sq;
@@ -57,7 +57,10 @@ std::vector<Command> plan_group_move(const core::ecs::World& world, const std::v
     const std::vector<Vec3> slots = spread_slots(center, items.size(), spacing);
     std::vector<Command> commands;
     commands.reserve(items.size());
-    for (std::size_t i = 0; i < items.size(); ++i) commands.push_back(Command::move_to(items[i].entity, slots[i], speed));
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        commands.push_back(attack_move ? Command::attack_move_to(items[i].entity, slots[i], speed)
+                                       : Command::move_to(items[i].entity, slots[i], speed));
+    }
     return commands;
 }
 

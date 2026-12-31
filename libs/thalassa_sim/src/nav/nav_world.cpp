@@ -56,7 +56,29 @@ void NavWorld::stamp(const Registered& o, bool add) {
     }
 }
 
+bool NavWorld::unchanged(const core::ecs::World& world) const {
+    // Same count, and every obstacle registered with the same footprint: nothing to do. No allocation, one ordered
+    // lookup per obstacle (the common case: most ticks add or remove nothing).
+    const auto* obstacles = world.find_pool<Obstacle>();
+    const auto* positions = world.find_pool<Position>();
+    const std::size_t count = obstacles != nullptr ? obstacles->size() : 0;
+    if (count != registered_.size()) return false;
+    if (count == 0) return true;
+    if (positions == nullptr) return false;
+    const auto& entities = obstacles->entities();
+    const auto& values = obstacles->values();
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!positions->has(entities[i])) return false;
+        const auto it = registered_.find(key_of(entities[i]));
+        if (it == registered_.end()) return false;
+        const Obstacle& ob = values[i];
+        if (!same(it->second, Registered{positions->get(entities[i]).value, ob.half_x, ob.half_y, ob.shape})) return false;
+    }
+    return true;
+}
+
 ObstacleSyncResult NavWorld::sync(const core::ecs::World& world) {
+    if (unchanged(world)) return {};
     // What the world has now, ordered by entity key.
     std::map<std::uint64_t, Registered> current;
     world.each<Obstacle, Position>([&](core::ecs::Entity e, const Obstacle& ob, const Position& pos) {

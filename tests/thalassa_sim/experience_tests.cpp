@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "test_game_data.hpp"
 #include "thalassa/core/serialization/byte_stream.hpp"
 #include "thalassa/sim/commands.hpp"
 #include "thalassa/sim/components.hpp"
@@ -191,11 +192,11 @@ TEST_CASE("xp: economy data validation", "[xp][data]") {
     u.name = "x";
     sim::EconomyRules rules;
     rules.level_xp = {100, 100};  // not increasing
-    CHECK(sim::GameData::create({u}, sim::builtin_catalog(), {}, rules) == nullptr);
+    CHECK(sim::test::data_of({u}, {}, rules) == nullptr);
     rules.level_xp = {100, 200};
-    CHECK(sim::GameData::create({u}, sim::builtin_catalog(), {}, rules) != nullptr);
+    CHECK(sim::test::data_of({u}, {}, rules) != nullptr);
     rules.xp_share_radius = 0.0;
-    CHECK(sim::GameData::create({u}, sim::builtin_catalog(), {}, rules) == nullptr);
+    CHECK(sim::test::data_of({u}, {}, rules) == nullptr);
     u.xp_bounty = -1;
     CHECK(sim::GameData::create({u}, sim::builtin_catalog()) == nullptr);
 }

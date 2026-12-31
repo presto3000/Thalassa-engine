@@ -12,7 +12,9 @@
 //
 // 1. Separation. Two circles that overlap are pushed apart along the line between their centers.
 //    Moving units (with a Destination) yield more than idle ones (idle_weight), so a column
-//    flows around a resting unit instead of shoving it across the map. Each unit resolves only
+//    flows around a resting unit instead of shoving it across the map; a unit in the middle of an
+//    attack (windup or backswing) does not yield at all (attacking_weight 0, Dota: an attacker is
+//    not shoved off its target; two of them share the push). Each unit resolves only
 //    a fraction of its overlap per tick and never moves more than max_push_per_tick, so crowds
 //    relax smoothly instead of exploding. A push that would put a unit into a blocked cell of its
 //    size class is dropped (tried per axis first), so crowds never squeeze anyone into a wall.
@@ -30,6 +32,7 @@ namespace thalassa::sim::systems {
 
 struct CrowdParams {
     core::Scalar idle_weight = 0.25;        // an idle unit yields this much compared to a moving one (weight 1)
+    core::Scalar attacking_weight = 0.0;    // ... and a unit winding up or finishing an attack (it holds its ground)
     core::Scalar push_fraction = 0.5;       // share of the overlap a unit resolves per tick
     core::Scalar max_push_per_tick = 0.1;   // meters; also caps the total push from many neighbours
     std::uint32_t stalled_windows_near = 1;  // windows without progress before giving up close to the goal
